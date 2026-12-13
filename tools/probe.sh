@@ -33,7 +33,12 @@ for cmd in Xvfb xdotool bwrap unshare openssl; do
     command -v "$cmd" >/dev/null || { echo "Missing $cmd" >&2; exit 1; }
 done
 python3 -c 'import fusepy'
-dub build --config=worldserver --build=release --quiet
+library=${CASC_LIBRARY:-"$HOME/retail-to-wrath/.deps/libcasc.a"}
+if [[ ${RETAIL_TERRAIN:-auto} == 1 || ( ${RETAIL_TERRAIN:-auto} == auto && -f $library ) ]]; then
+    CASC_LIBRARY="$library" tools/build-terrain.sh
+else
+    dub build --config=worldserver --build=release --quiet
+fi
 dub build --config=bnetserver --build=release --quiet
 work=$(mktemp -d "$PWD/.dub/retail-probe.XXXXXXXX")
 # The child owns its mounts. They disappear before this private directory is removed.

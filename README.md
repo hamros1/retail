@@ -59,7 +59,7 @@ To pull two enemies at once, equip Rowan's supplies and walk between the central
 
 [Two simultaneous attackers](bin/double-pull-70961.png) · [One raider still fighting](bin/solo-left-70961.png) · [Two lootable corpses](bin/two-corpses-70961.png) · [Fifth kill](bin/five-kills-70961.png) · [Filtered trace](bin/hostiles-70961.log)
 
-To disengage, retreat more than 13 yards from each attacker's starting position. The raiders return home and recover full HP. Movement follows straight lines and can cross scenery. To test player death, stay in range and type `/stopattack`. The raider continues attacking. Leave the death prompt alone and Test will revive in place after five seconds. After either respawn, attack again or leave the detection radius and return to restart combat.
+To disengage, retreat more than 13 yards from each attacker's starting position. The raiders return home and recover full HP. With terrain enabled, engaged raiders can follow you around a corner. They evade when no safe route is available. To test player death, stay in range and type `/stopattack`. The raider continues attacking. Leave the death prompt alone and Test will revive in place after five seconds. After either respawn, attack again or leave the detection radius and return to restart combat.
 
 [Live melee](bin/combat-melee-70961.png) · [Player defeat](bin/combat-defeat-70961.png) · [Automatic revival](bin/combat-revive-70961.png) · [Filtered trace](bin/combat-70961.log) · [Combat rules](docs/PROTOCOL.md#melee-combat)
 
@@ -80,6 +80,39 @@ The two **Valley Watch** guards share a creature template. Click each one to swi
 Stand still for about 15 seconds to see Rowan complete a three-waypoint circuit. Stoke the fire, face the original direction and hold **S** for about 6.5 seconds. The target clears and all nine creatures and the fire disappear. Hold **W** for about four seconds to return. The fire should still be enlarged and Rowan should have kept patrolling.
 
 The [world loop](docs/PROTOCOL.md#world-loop-and-visibility) runs at 20 Hz. The visibility distances are intentionally short for this local test. Objects appear within 24 yards and disappear beyond 28 yards.
+
+## Explore the trail
+
+The [MariaDB trail migration](sql/world/0005-trail.sql) adds ten creatures and three campfires to the original camp. It applies the next time the managed database starts. The in-memory fixture keeps the original nine creatures and one fire.
+
+Follow the trail southwest from the camp at (-8950, -132) toward (-9010, -80). You’ll pass a guarded post and two raiders. Continue toward (-9074, -10) to find a patrolling Valley Pathfinder and the next blue fire. The outlaws near (-9133, 51) respawn after 45 seconds. Each fire has its own identity. Rowan controls only the original fire.
+
+In the [Burralis population test](bin/population-70961.log) the character started near the second post at (-9062.425, -19.243) facing 2.356 radians. The walk covered three tiles with 94 accepted movement reports and no corrections. After looting the first outlaw, Test backed away over 64 yards and returned. The server restored the same deadline and spawned one live raider at home. A [fresh client session](bin/population-relogin-70961.log) restored the saved location, two Linen Cloth and the live raider.
+
+[Trail patrol](bin/population-path-70961.png) · [Outlaw encounter](bin/population-combat-70961.png) · [Loot](bin/population-loot-70961.png) · [Backpack and raider after reconnect](bin/population-relogin-70961.png)
+
+## Terrain, building collision and navigation
+
+The terrain build needs Make, a C++ compiler and the same static CascLib archive as the DB2 tool. It builds the included Recast and Detour sources on first use. The Burralis probe enables the terrain build automatically when it finds `libcasc.a` at `$HOME/retail-to-wrath/.deps/libcasc.a` or at `CASC_LIBRARY`. Use `RETAIL_TERRAIN=1` to require it or `RETAIL_TERRAIN=0` for the lightweight fixture. The terrain build reads the installed 70961 client through the probe's private archive view. The server keeps the terrain and static collision data in memory.
+
+```sh
+tools/harness/terrain_check.sh
+RETAIL_TERRAIN=1 RETAIL_BUILD_PROFILE="$HOME/.config/retail-sandbox/trinitycore-70961.json" tools/database.py run tools/probe.sh --burralis
+```
+
+Look for `Terrain map=0 tile=32,48 chunks=256 solids=564 groups=39 navmesh=ready` in the probe log. To use the server outside the probe, run `tools/build-terrain.sh` and set `RETAIL_TERRAIN_ROOT` to the directory containing the client's `.build.info` when starting the server. An ordinary `dub build -c worldserver` keeps the original dependency-free movement fixture.
+
+In the fresh camp, face the wooden fence to the left of the starting position. Run toward it and jump on the way. The ground rises from about 82.63 to 83.16 yards. The [installed-data check](tools/harness/terrain_check.d) tries a direct crossing and verifies that the server keeps the last safe position. In a separate disposable database test, a raider four yards away could not engage across the fence. Walking around the end allowed combat.
+
+[At the fence](bin/terrain-fence-70961.png) · [Blocked attack](bin/terrain-blocked-70961.png) · [Clear approach](bin/terrain-clear-70961.png) · [Combat log](bin/terrain-combat-70961.log)
+
+In the live [navigation test](bin/navigation-70961.log), Test stepped past the fence end to draw a raider, then moved back behind the fence. The raider [rounded the end](bin/nav-after-70961.png), [reached Test](bin/nav-around-70961.png) and followed five legs back home after Test died. A second [Burralis run](bin/abbey-70961.log) crossed the [Northshire Abbey doorway](bin/abbey-corridor-70961.png) from the main hall to the road and back, with 39 accepted movement reports and no corrections.
+
+The server streams map 0 from the local installation. It loads the original camp tile at startup and prepares the saved position at login. When the character gets within 80 yards of another tile, a background worker builds its terrain, collision and navigation data. Once the character is more than 128 yards away, the server can unload that tile. Only the original camp tile stays loaded permanently. Spawn definitions and waypoints no longer keep distant terrain resident. Walking into a missing or unfinished tile sends the player back to the last safe position.
+
+In the [Burralis crossing test](bin/streaming-70961.log), Test [started on (32,48)](bin/stream-before-70961.png), [ran onto (32,49)](bin/stream-cross-70961.png) and returned. The [raider followed](bin/stream-chase-70961.png) and reached melee range. The server accepted 19 movement reports without correction. In a [second run](bin/stream-patrol-70961.log), Test logged in on (32,49) and watched Rowan [round an obstacle](bin/stream-turn-70961.png), [cross the boundary](bin/stream-rowan-70961.png) and walk back. Both tests used temporary positions in a disposable database.
+
+The collision model includes static M2 obstacles and WMO building groups. Water, dynamic game objects, top surfaces of M2 props and embedded WMO decorations are outside this model. Floor selection uses the current height as a reference and can miss underground areas and complex overlapping floors. See [terrain queries](docs/PROTOCOL.md#terrain-queries) for details.
 
 ## Check movement and the campfire
 

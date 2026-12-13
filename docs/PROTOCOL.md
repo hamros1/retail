@@ -107,11 +107,43 @@ Once both connections are authenticated, the [instance loop](../source/retail/wo
 
 The [scene](../source/retail/world/core/scene.d) advances in fixed steps, with a maximum catch-up of five steps per iteration. Patrols begin after the map 0 loading screen is hidden. The [registry](../source/retail/world/core/registry.d) maps packed GUIDs to generation-checked references. The player, campfire and creatures occupy grid cells. Cell membership follows accepted movement. A view checks nearby cells and applies 3D distance limits of 24 yards for entry and 28 for exit.
 
-Visibility changes enqueue CREATE or out-of-range events. Removing a target from the view clears it on the player first. The campfire retains its state and creatures continue moving out of sight. Re-entry during a walk sends the current position and the remaining segment. The simulation belongs to the session and ends at disconnect.
+Visibility changes enqueue CREATE or out-of-range events. Removing a target from the view clears it on the player first. The original campfire retains its state. Nearby creatures continue moving out of sight until retirement. Re-entry during a walk sends the current position and the remaining segment. The simulation belongs to the session and ends at disconnect.
 
 Rowan walks three straight segments at approximately 2.5 yards per second. Each visible leg uses one SMSG_ON_MONSTER_MOVE. Opening the menu during a leg sends a stop at the current interpolated position. Closing the menu gives a one-second pause before the unfinished leg resumes. Interaction distance follows the keeper's current position.
 
 The [integration test](../tools/harness/test_instance.py) leaves an encrypted request partially transmitted through the first patrol deadline and checks the start, stop and resumed spline. Unit tests cover slot reuse, cell boundaries, visibility transitions, mid-leg re-entry and bounded socket queues. In the Burralis test the keeper stopped at (-8946.602, -133.247), resumed there after the menu closed, left view with the stoked fire and returned at a different waypoint. The fire retained its enlarged scale.
+
+### Population streaming
+
+The [spawn index](../source/retail/world/core/spawner.d) groups the immutable map 0 definitions by home cell and maps creature IDs to source rows. It is built once per server. The scene scans intersecting cells at login, after two yards of horizontal movement, and when terrain changes. It activates homes within 48 horizontal yards. The 24/28-yard visibility thresholds still control client creates and removals. A spawn must have a valid floor and clear standing space when terrain is enabled. Missing tiles defer activation, including when a stationary observer is waiting for a background load.
+
+Once per second the scene retires campfires beyond 64 yards and creatures whose current position and home are both beyond 64 yards. Visible, targeted and engaged creatures remain active. Retiring a creature removes its registry handle and AI. Returning patrols start at home. The scene keeps unexpired deaths separately, including corpse positions, pending drops and the original deadline. Checkpoints merge those records with active deaths in spawn ID order. A returning player sees a corpse until the final five seconds, then no unit until the deadline. Elapsed deadlines restore the live creature at home. These records belong to the selected character.
+
+The [population run](../bin/population-70961.log) crossed (32,48), (32,49) and (31,49). Spawn 20 awarded 200 XP and two Linen Cloth. It retired at its death position and reactivated with the same deadline, then reappeared at (-9133.135, 51.468). Set `RETAIL_TRACE=1` to see activation, retirement, active counts, spawn IDs and deadlines.
+
+## Terrain queries
+
+The [tile loader](../source/retail/world/core/tile.d) looks up each map 0 tile in the installed 70961 WDT (FileDataID 775971). Its MAID table has 64 rows of 64 records, each 32 bytes. The first two IDs select the root and object ADTs. The camp is at column 32, row 48 (778027 and 778028). Each tile covers 1600/3 yards. Increasing X decreases the row and increasing Y decreases the column. A shared edge belongs to the tile with the greater index.
+
+The [map streamer](../source/retail/world/core/stream.d) keeps the original camp tile (32,48) resident. It loads the saved character tile before validating the login position. During play it uses the accepted position to select the closest available neighbor within 80 yards, including diagonal neighbors. Distance is the larger of the X and Y gaps to the tile bounds. One worker reads CASC and builds the geometry and mesh. The world thread joins a finished worker, installs the completed tile, and removes unpinned tiles farther than 128 yards away along either axis. Failed builds are logged and skipped for the rest of the server run. Movement and sight checks reject crossings into unavailable tiles. Set `RETAIL_TRACE=1` to see prefetch, readiness, observer changes and eviction.
+
+For each tile the loader validates the coordinates and size of each MCNK chunk, decodes high or low resolution hole masks and adds each MCVT delta to the chunk's base height. The [terrain query](../source/retail/world/core/terrain.d) interpolates the four triangles around each cell center. Missing terrain or a hole has no walkable floor.
+
+MDDF placements provide translation, rotation and scale for the M2 collision triangles. For each segment, the server first checks the bounds of each placed model. A continuous separating-axis test then sweeps a box 0.36 yards wide from ankle clearance (0.42) to head height (1.78) against candidate triangles. Sight uses a point at 1.1 yards above the feet. This also gates proximity aggro, melee, looting and keeper interactions.
+
+Grounded reports must be within 0.35 yards of the floor. The accepted Z comes from the terrain or a building floor. The server samples at intervals of at most 0.25 yards per horizontal axis and limits uphill and downhill grade to 1.25 with a small rounding allowance. Airborne movement uses the line between reports with 0.18 yards of ground tolerance. Landing must agree with the floor before it can become a checkpoint. These are sandbox tolerances. The model approximates jump arcs. A transition onto or off a building surface allows steps of up to 0.45 yards.
+
+The MODF placements on the camp tile reference seven world models. The loader reads the first GFID group set, skips unreachable groups and antiportals, and takes collision faces from MOPY, MOVI and MOVT. Eight-yard bins narrow each ray and sweep to local triangles. Floor selection takes the highest upward-facing, walkable surface at or above the terrain and at most half a yard above the reference height. This handles the abbey's elevated floor and stairs. The [installed-data test](../tools/harness/terrain_check.d) places the player at (-8905, -161) and checks the hall floor at 81.939 against the terrain at 80.358. The [live test](../bin/abbey-70961.log) ended in the main hall, with the ground checkpoint at 81.939.
+
+### Creature navigation
+
+The [D adapter](../source/retail/world/core/navigation.d) builds a Recast mesh for each tile from terrain triangles, M2 obstacles and WMO groups. Border chunks from neighboring terrain, including the corners, pad the raster so Recast can preserve walkable connections at shared edges. A shared Detour mesh indexes each tile at (63 − column, 63 − row). Adding and removing tiles updates those connections. Holes contribute no terrain faces. Each query first tries a straight walk. When blocked, Detour supplies corners, and the server projects them onto the local floor. It rejects partial or truncated paths, unsafe segments, invalid endpoint connections and hostile routes beyond the home leash. A visible creature sends a new movement spline at each turn. The server maintains a bounded return trail for interrupted chases where a fresh route home is unavailable.
+
+The installed-data test checks both directions across a row and a column boundary. It follows a creature from (-9056.666, -169) to (-9076.666, -169) around an obstacle, removes the southern tile, verifies loss of the route, and checks that loading the tile restores connectivity. It also checks login on the southern tile. The [live crossing](../bin/streaming-70961.log) uses the clear path at Y = -191, where Test and the pursuing raider cross X = -9066.667. In the [live patrol](../bin/stream-patrol-70961.log), Rowan walked the blocked route at Y = -169 in both directions. Each crossing took three legs (3.35, 0.80 and 4.10 seconds outbound) with turns near (-9064.801, -167.200) and (-9066.667, -167.203).
+
+A raider needs sight to acquire a player or deal melee damage. An engaged raider can continue pursuit after losing sight. In the [navigation test](../bin/navigation-70961.log), spawn 7 started at (-8957.25, -115) with Test at (-8957.25, -121). Test stepped left past the end of the fence, then moved back behind it. The raider followed around the post near (-8959.73, -119.2) and returned around the same post after combat.
+
+The [Burralis walk](../bin/terrain-70961.log) covered 37 movement reports with no corrections. For the [fence test](../bin/terrain-combat-70961.log), Test started at (-8957.25, -121) and spawn 7 at (-8957.25, -117). The server rejected the first melee request. Once Test moved past the fence end, the raider pursued and the fight awarded 200 XP.
 
 ## Movement and world objects
 
@@ -119,7 +151,7 @@ The [movement reader](../source/retail/protocol/movement.d) verifies the player 
 
 The [server tracker](../source/retail/world/session/movement.d) owns the accepted position and facing. It checks the reported displacement against elapsed monotonic server time and the previous movement state. Forward running and strafing allow 7 yards per second, backward running 4.5 and walking 2.5. Credit covers up to two seconds between reports. A rolling 1.5-yard tolerance absorbs timing jitter. Stopping in the air preserves takeoff speed until landing. Vertical travel uses a slope and fall allowance and a 2.2-yard rise limit while airborne.
 
-A stale report leaves the position alone. An excessive displacement sends a same-map correction to the last accepted ground position. The server ignores further movement until a matching correction acknowledgment arrives. The [two-socket tests](../tools/harness/test_instance.py) verify the correction ID, coordinates, ignored reports and rejection of an old acknowledgment. The tracker bounds reported motion. It does not simulate terrain, collision, or exact jump physics.
+A stale report leaves the position alone. An excessive displacement sends a same-map correction to the last accepted ground position. The server ignores further movement until a matching correction acknowledgment arrives. The [two-socket tests](../tools/harness/test_instance.py) verify the correction ID, coordinates, ignored reports and rejection of an old acknowledgment. With the optional terrain build, a blocked move or a bad landing uses this same correction path.
 
 [createCampfire](../source/retail/protocol/objects.d) sends a separate 178-byte UPDATE_OBJECT body after world initialization. Its game object GUID, stationary position and public game object fields are independent of Test. The position on map 0 is (-8944.95, -130.493, 82.546). The Z value came from standing at the landmark on the installed client.
 
@@ -132,11 +164,12 @@ The [catalog](../source/retail/creatures.d) separates client query data keyed by
 | Entry | Spawn ID | Name | Behavior |
 | --- | --- | --- | --- |
 | 900001 | 3 | Rowan Ashford | Patrol with a dialogue pause |
-| 900002 | 4 and 5 | Valley Watch | Step toward a visitor, then return to the post |
+| 900002 | 4, 5, 12, 16, 18 | Valley Watch | Step toward a visitor, then return to the post |
 | 900003 | 6 | Ellis Reed | Wander within 1.8 yards of home |
-| 900005 | 7–11 | Briar Hollow Raider | Independent pursuit and melee, faction 14 |
+| 900005 | 7–11, 14, 15, 20, 21 | Briar Hollow Raider | Independent pursuit and melee, faction 14 |
+| 900006 | 13, 17, 19 | Valley Pathfinder | Patrol at post 17, wander at the other two |
 
-Each [brain](../source/retail/world/core/brain.d) runs on the same 20 Hz clock and owns its movement timer and destination. The sentries measure distance from their respective posts. Between two and six yards they take a single approach toward the player's accepted position, leaving about two yards of space. After the visitor moves eight yards away the sentry walks home. The scout waits seven seconds, then chooses destinations around home with a generator seeded by spawn ID and pauses for two to four seconds between walks. Movement follows straight segments with authored heights.
+Each [brain](../source/retail/world/core/brain.d) runs on the same 20 Hz clock and owns its movement timer and destination. The sentries measure distance from their respective posts. Between two and six yards they take a single approach toward the player's accepted position, leaving about two yards of space. After the visitor moves eight yards away the sentry walks home. The scout waits seven seconds, then chooses destinations around home with a generator seeded by spawn ID and pauses for two to four seconds between walks. Movement follows straight segments. The terrain build projects each tick and both spline endpoints onto the local floor. The lightweight fixture uses authored heights.
 
 The earlier four-creature Burralis 70961 test selected both guards independently, triggered both approaches and returns, and selected Ellis. Ellis started two walks while Rowan's menu was open. Backing away cleared a guard target and hid all five objects. Re-entry sent a 900 ms partial leg for Rowan and retained the enlarged fire.
 
@@ -155,7 +188,7 @@ Each [hostile actor](../source/retail/world/core/combat.d) has an independent th
 | Corpse | Award XP and roll loot once at the lethal hit. Keep the corpse at its death location for 15 seconds by default. |
 | Hidden | Remove the creature for the last five seconds of its timer. Restore it at its original spawn. |
 
-The player regenerates 10 HP per second after four seconds out of combat and revives in place five seconds after death. A respawning enemy waits until the player leaves its detection radius or explicitly starts another attack. The [packet writer](../source/retail/protocol/combat.d) sends individual start, stop, damage and vital updates. Pursuit and return use the same spline packets as friendly patrols. There is no collision, obstacle routing or line-of-sight ray test.
+The player regenerates 10 HP per second after four seconds out of combat and revives in place five seconds after death. A respawning enemy waits until the player leaves its detection radius or explicitly starts another attack. The [packet writer](../source/retail/protocol/combat.d) sends individual start, stop, damage and vital updates. Pursuit and return use the same spline packets as friendly patrols. With terrain enabled, a failed route ends the chase.
 
 The [Burralis trace](../bin/hostiles-70961.log) records the central raider chasing Test and evading, two simultaneous attackers, automatic player revival and one kill for each of the five spawn IDs. Spawns 7 and 9 each yielded two Linen Cloth. Spawn 9 continued attacking after spawn 7 died. The [database test](../tools/harness/database_check.py) restores two corpses, checks their positions and rejects requests for a previous loot window.
 
@@ -220,4 +253,4 @@ The [two-socket test](../tools/harness/test_instance.py) checks the initial coun
 
 ## What remains
 
-The scene contains one active character, four friendly creatures, five hostile raiders and a campfire. In-world traffic for unimplemented services is discarded after frame authentication. There is no terrain pathfinding. Only the keeper menu changes the fire. The in-memory fixture starts fresh at each login. MariaDB mode restores the selected character at the saved ground position.
+The scene supports one active character. The database seeds ten friendly creatures, nine hostile raiders and four campfires. The in-memory fixture contains the original nine creatures and one fire. In-world traffic for unimplemented services is discarded after frame authentication. Only the terrain build provides pathfinding. Only the keeper menu changes the fire. The in-memory fixture starts fresh at each login. MariaDB mode restores the selected character at the saved ground position.

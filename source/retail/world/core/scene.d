@@ -10,9 +10,10 @@ import retail.creatures;
 import retail.rewards : GearStats, Respawn, Drop, Progress;
 import retail.world.core.brain;
 import retail.world.core.combat;
-import retail.protocol.objects : fireGuid;
+import retail.world.core.spawner;
+import retail.world.core.terrain : projectSpawn;
 import retail.world.core.registry;
-import std.algorithm : min;
+import std.algorithm : min, sort;
 
 private enum stepMs = 1000 / ticksPerSecond;
 enum step = stepMs.msecs;
@@ -36,7 +37,14 @@ private Position coordinates(const Player p)
 final class Scene
 {
     private Registry registry;
-    private Handle observer, fire;
+    private Handle observer;
+    private ushort realm;
+    private Handle[] objects;
+    private Respawn[uint] dormant;
+    private Position lastScan;
+    private ulong revision;
+    private uint sweep, simulatedTicks;
+    private bool scanned;
     private PlayerCombat combat;
     private long epoch;
     Progress progress;
@@ -51,7 +59,12 @@ final class Scene
     }
     private Actor[] actors;
     Catalog catalog;
-    private Actor* keeper;
+    // Look up the current slot after any grow or swap of the active array.
+    private Actor* keeper()
+    {
+        auto slot = keeperSpawn.guid(realm) in actorIndex;
+        return slot ? &actors[*slot] : null;
+    }
     private size_t[PackedGuid] actorIndex;
     private View view;
     private EventQueue!WorldEvent changes;
@@ -63,42 +76,151 @@ final class Scene
         epoch = now;
         combat = PlayerCombat(player.hp, player.bag.stats);
         progress = Progress(player.level, player.xp, player.bag, player.potionReadyAt);
-        actors = new Actor[catalog.placements.length];
+        realm = player.realm;
+        if (!catalog.index) catalog.index = new SpawnIndex(catalog.placements, catalog.objects);
         clock.interval = step;
         registry = new Registry;
         observer = registry.add(Entity(PackedGuid(player.id, player.guidHigh), Kind.player, coordinates(player)));
-        fire = registry.add(Entity(fireGuid(player, catalog.fire), Kind.campfire, catalog.fire.position));
-        foreach (i, ref spawn; catalog.placements)
+        foreach (ref saved; player.respawns)
         {
-            auto guid = spawn.guid(player.realm);
-            auto h = registry.add(Entity(guid, Kind.creature, spawn.home, catalog.find(spawn.entry)));
-            actors[i] = Actor(h, Brain(&spawn), 0, &spawn);
-            actorIndex[guid] = i;
-            if (spawn.id == keeperSpawn.id) keeper = &actors[i];
-            if (actors[i].hostile)
+            auto i = catalog.index.creature(saved.id);
+            if (i == size_t.max || saved.readyAt <= now) continue;
+            auto definition = &catalog.placements[i];
+            if (definition.behavior != Behavior.hostile) continue;
+            Respawn record = saved;
+            record.readyAt = min(saved.readyAt, now + definition.respawnSeconds);
+            dormant[saved.id] = record;
+        }
+        activate(coordinates(player));
+        refresh();
+    }
+
+    private void logSpawn(string action, Entity item, long deadline = 0)
+    {
+        if (!catalog.trace) return;
+        import std.stdio : stderr;
+        stderr.writefln("Population %s kind=%s spawn=%s x=%.3f y=%.3f deadline=%s creatures=%s objects=%s",
+            action, item.kind, item.guid.low, item.position[0], item.position[1], deadline,
+            actors.length, objects.length);
+    }
+
+    private void activate(Position eye)
+    {
+        const generation = catalog.terrain ? catalog.terrain.revision : 0;
+        if (scanned && revision == generation && separationSquared(eye,lastScan) < 4) return;
+        scanned = true;
+        lastScan = eye;
+        revision = generation;
+        auto nearby = catalog.index.nearby(eye);
+        foreach (i; nearby.objects)
+        {
+            auto obj = &catalog.objects[i];
+            auto guid = obj.guid(realm);
+            if (registry.find(guid) != Handle.init ||
+                separationSquared(eye,obj.position) > activationRadius^^2) continue;
+            Position pos = obj.position;
+            if (!projectSpawn(pos,catalog.terrain)) continue;
+            auto item = Entity(guid,Kind.campfire,pos,null,false,obj);
+            objects ~= registry.add(item);
+            logSpawn("activate",item);
+        }
+        foreach (i; nearby.creatures)
+        {
+            auto spawn = &catalog.placements[i];
+            auto guid = spawn.guid(realm);
+            if (guid in actorIndex || separationSquared(eye,spawn.home) > activationRadius^^2) continue;
+            if (catalog.terrain)
             {
-                auto maximum = cast(int)registry.get(h).creature.health;
-                actors[i].enemy = Enemy(maximum, 0, 0, Drop.init);
-                foreach (ref saved; player.respawns)
+                Spawn local = *spawn;
+                if (!projectSpawn(local.home,catalog.terrain)) continue;
+                // The brain projects each waypoint through Terrain.route when
+                // starting the leg. Its destination tile can arrive later.
+                spawn = [local].idup.ptr;
+            }
+            auto item = Entity(guid, Kind.creature, spawn.home, catalog.find(spawn.entry));
+            auto actor = Actor(Handle.init, Brain(spawn, catalog.terrain), 0, spawn);
+            if (actor.hostile)
+            {
+                auto maximum = cast(int)item.creature.health;
+                actor.enemy = Enemy(maximum, 0, 0, Drop.init);
+                if (auto saved = spawn.id in dormant)
                 {
-                    if (saved.id != spawn.id || saved.readyAt <= now) continue;
-                    auto seconds = cast(uint)min(saved.readyAt - now, cast(long)spawn.respawnSeconds);
-                    actors[i].enemy = Enemy(maximum, seconds, now + seconds, saved.pending);
-                    if (actors[i].enemy.phase == Phase.hidden) registry.setHidden(h, true);
-                    else registry.move(h, saved.position);
-                    break;
+                    if (saved.readyAt > epoch)
+                    {
+                        auto seconds = cast(uint)(saved.readyAt - epoch);
+                        actor.enemy = Enemy(maximum, seconds, saved.readyAt, saved.pending);
+                        item.hidden = actor.enemy.phase == Phase.hidden;
+                        if (!item.hidden)
+                        {
+                            item.position = saved.position;
+                            if (!projectSpawn(item.position,catalog.terrain)) continue;
+                        }
+                    }
+                    dormant.remove(spawn.id);
                 }
             }
+            actor.handle = registry.add(item);
+            actorIndex[guid] = actors.length;
+            actors ~= actor;
+            logSpawn("activate",item,actor.enemy.readyAt);
         }
-        refresh();
+    }
+
+    private Respawn death(const ref Actor actor) const
+    {
+        return Respawn(actor.spawn.id, actor.enemy.readyAt, actor.enemy.pending, registry.get(actor.handle).position);
+    }
+
+    private void retire(Position eye)
+    {
+        // Keep the live arrays dense. Registry handles carry generations, so
+        // a reused slot can never satisfy a stale view or interaction.
+        foreach_reverse (i; 0 .. objects.length)
+        {
+            auto item = registry.get(objects[i]);
+            if (separationSquared(eye,item.position) <= retirementRadius^^2) continue;
+            registry.remove(objects[i]);
+            objects[i] = objects[$-1];
+            objects.length--;
+            logSpawn("retire",item);
+        }
+        foreach_reverse (i; 0 .. actors.length)
+        {
+            auto actor = &actors[i];
+            if (actor.enemy.engaged || separationSquared(eye,actor.spawn.home) <= retirementRadius^^2) continue;
+            auto item = registry.get(actor.handle);
+            if (view.sees(item.guid) || combat.target == item.guid ||
+                separationSquared(eye,item.position) <= retirementRadius^^2) continue;
+            const deadline = actor.enemy.readyAt;
+            if (deadline > epoch) dormant[actor.spawn.id] = death(*actor);
+            registry.remove(actor.handle);
+            actorIndex.remove(item.guid);
+            if (i != actors.length-1)
+            {
+                actors[i] = actors[$-1];
+                actorIndex[actors[i].spawn.guid(realm)] = i;
+            }
+            actors[$-1] = Actor.init;
+            actors.length--;
+            logSpawn("retire",item,deadline);
+        }
+        foreach (id; dormant.keys)
+            if (dormant[id].readyAt <= epoch)
+            {
+                dormant.remove(id);
+                scanned = false; // retry a home if its corpse had no floor
+            }
     }
 
     immutable(Respawn)[] respawns() const
     {
         Respawn[] result;
+        foreach (ref saved; dormant)
+            if (saved.readyAt > epoch) result ~= saved;
         foreach (ref actor; actors)
-            if (actor.enemy.readyAt)
-                result ~= Respawn(actor.spawn.id, actor.enemy.readyAt, actor.enemy.pending, registry.get(actor.handle).position);
+            if (actor.enemy.readyAt) result ~= death(actor);
+        // Keep checkpoint comparisons stable across retirement and slot reuse.
+        result.sort!"a.id < b.id"();
         return result.idup;
     }
 
@@ -130,7 +252,9 @@ final class Scene
         auto i = guid in actorIndex;
         if (!ready || !alive || !i || !view.sees(guid)) return false;
         auto actor = &actors[*i];
-        if (!actor.hostile || !actor.enemy.targetable) return false;
+        if (!actor.hostile || !actor.enemy.targetable ||
+            !actor.brain.canSee(registry.get(actor.handle).position, registry.get(observer).position))
+            return false;
         if (combat.target == guid) return true;
         stopAttack();
         auto before = actor.enemy.snapshot(combat, guid);
@@ -177,7 +301,7 @@ final class Scene
 
     WorldEvent[] take() { return changes.take(); }
     Duration untilNextTick() const { return step - clock.elapsed; }
-    bool fireVisible() const { return view.sees(registry.get(fire).guid); }
+    bool fireVisible() const { return view.sees(catalog.fire.guid(realm)); }
     bool menuOpen() const { return talking; }
     bool stoked;
 
@@ -194,13 +318,19 @@ final class Scene
         return "self";
     }
 
+    private bool reachable(Position pos) const
+    {
+        const eye = registry.get(observer).position;
+        return distanceSquared(eye,pos) <= 25 && (!catalog.terrain || catalog.terrain.visible(eye,pos));
+    }
+
     Drop loot(PackedGuid guid) const
     {
         auto i = guid in actorIndex;
         if (!ready || !alive || !i || !view.sees(guid)) return Drop.init;
         auto actor = &actors[*i];
         if (actor.enemy.phase != Phase.corpse ||
-            distanceSquared(registry.get(observer).position, registry.get(actor.handle).position) > 25)
+            !reachable(registry.get(actor.handle).position))
             return Drop.init;
         return actor.enemy.pending;
     }
@@ -213,14 +343,17 @@ final class Scene
 
     bool inReach() const
     {
-        const npc = registry.get(keeper.handle);
+        auto slot = keeperSpawn.guid(realm) in actorIndex;
+        if (!slot) return false;
+        const npc = registry.get(actors[*slot].handle);
         return alive && view.sees(npc.guid) &&
-            distanceSquared(registry.get(observer).position, npc.position) <= 25;
+            reachable(npc.position);
     }
 
     void relocate(const Player player)
     {
         registry.move(observer, coordinates(player));
+        activate(coordinates(player));
         refresh();
     }
 
@@ -268,11 +401,24 @@ final class Scene
 
     void advance(Duration delta, long now = 0)
     {
-        if (now) epoch = now;
+        if (now)
+        {
+            epoch = now;
+            simulatedTicks = 0;
+        }
         // Bound catch-up after a stall. Neither socket can starve the clock.
         clock.update(min(delta, 5 * step));
         while (clock.consume())
-            if (ready) tick();
+        {
+            if (!ready) continue;
+            // Offline simulations without an external clock still age remote deaths.
+            if (!now && ++simulatedTicks == ticksPerSecond)
+            {
+                simulatedTicks = 0;
+                ++epoch;
+            }
+            tick();
+        }
     }
 
     private void updateEnemy(ref Actor actor, Position eye, bool disengage = false)
@@ -301,6 +447,12 @@ final class Scene
     private void tick()
     {
         const eye = registry.get(observer).position;
+        activate(eye);
+        if (++sweep == ticksPerSecond)
+        {
+            sweep = 0;
+            retire(eye);
+        }
         const hp = health;
         combat.advance();
         publishHealth(hp);
@@ -323,7 +475,9 @@ final class Scene
             const motion = actor.brain.tick(item.position, eye);
             if (motion == Motion.idle) continue;
             registry.move(actor.handle, item.position);
-            if (motion == Motion.started && view.sees(item.guid)) sendLeg(actor, item);
+            if (!view.sees(item.guid)) continue;
+            if (motion == Motion.started) sendLeg(actor, item);
+            if (motion == Motion.blocked) changes.put(WorldEvent(Action.stop, item, ++actor.spline));
         }
         refresh();
     }
@@ -577,4 +731,93 @@ unittest
     assert(!scene.targetable(guid));
     scene.advance(step, 130);
     assert(scene.targetable(guid) && !scene.respawns.length && !scene.progress.xp);
+}
+
+unittest
+{
+    // Crossing several cells must discard AI, retain loot and deadlines, and
+    // restore one copy of each entity, even when the old slots are recycled.
+    Player p;
+    Catalog content;
+    auto far = p;
+    far.x -= 200;
+    Spawn guard = spawns[1];
+    guard.id = 42;
+    guard.home = coordinates(far);
+    Campfire other;
+    other.id = 43;
+    other.position = guard.home;
+    content.placements = (spawns[] ~ guard).idup;
+    content.objects = [Campfire.init,other].idup;
+    auto enemy = raiderSpawn.guid(p.realm);
+    p.x = raiderSpawn.home[0] - 3;
+    p.z = raiderSpawn.home[2];
+    auto scene = new Scene(p,content,1000);
+    scene.loaded();
+    assert(scene.actors.length == spawns.length && scene.objects.length == 1);
+    assert(scene.attack(enemy));
+    foreach (i; 0 .. 121) scene.advance(step,1000+i/20);
+    assert(scene.loot(enemy).count == 2);
+    auto saved = scene.respawns();
+    assert(saved.length == 1 && saved[0].readyAt == 1026);
+    scene.take();
+    scene.relocate(far);
+    foreach (i; 0 .. 20) scene.advance(step,1007);
+    assert(scene.actors.length == 1 && scene.objects.length == 1);
+    assert(!scene.keeper && !scene.fireVisible && !scene.inReach && !scene.attack(enemy));
+    assert(scene.targetable(guard.guid(p.realm)) && scene.view.sees(other.guid(p.realm)));
+    assert(scene.respawns() == saved && !scene.collect(enemy));
+    scene.relocate(p);
+    assert(scene.loot(enemy).count == 2 && scene.collect(enemy) && !scene.collect(enemy));
+    scene.relocate(far);
+    foreach (i; 0 .. 20) scene.advance(step,1009);
+    far.respawns = scene.respawns();
+    assert(far.respawns.length == 1 && !far.respawns[0].pending.count);
+    scene = new Scene(far,content,1010);
+    scene.loaded();
+    assert(scene.respawns() == far.respawns);
+    scene.relocate(p);
+    assert(!scene.collect(enemy) && !scene.attack(enemy) && scene.targetable(enemy));
+    scene.relocate(far);
+    foreach (i; 0 .. 20) scene.advance(step,1011);
+    scene.relocate(p);
+    scene.advance(step,1022);
+    assert(!scene.targetable(enemy));
+    scene.relocate(far);
+    foreach (i; 0 .. 20) scene.advance(step,1028);
+    assert(!scene.respawns.length);
+    scene.relocate(p);
+    assert(scene.targetable(enemy) && scene.attack(enemy));
+}
+
+unittest
+{
+    // Loading a neighbor wakes a stationary observer's missing population.
+    import retail.world.core.terrain : Terrain, TileData, TileId;
+    Player p;
+    p.x = -1; p.y = -2; p.z = 4;
+    Spawn guard = spawns[1];
+    guard.home = [2,-2,99,0];
+    guard.behavior = Behavior.stationary;
+    Catalog content;
+    content.placements = [guard].idup;
+    content.terrain = new Terrain;
+    auto scene = new Scene(p,content);
+    scene.loaded();
+    assert(!scene.actors.length && !scene.take().length);
+    auto tile = new TileData(TileId(32,31));
+    tile.chunks[240].z[] = 4;
+    content.terrain.tiles[tile.id] = tile;
+    ++content.terrain.revision;
+    scene.advance(step);
+    auto events = scene.take();
+    assert(events.length == 1 && events[0].entity.position[2] == 4);
+    p.x = 57;
+    scene.relocate(p);
+    foreach (i; 0 .. 20) scene.advance(step);
+    assert(scene.actors.length == 1); // retained outside activation range
+    p.x = 70;
+    scene.relocate(p);
+    foreach (i; 0 .. 20) scene.advance(step);
+    assert(!scene.actors.length);
 }

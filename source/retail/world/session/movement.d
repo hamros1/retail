@@ -5,7 +5,9 @@ import retail.protocol.charscreen : Player;
 import retail.protocol.movement : MoveReport, walkSpeed, runSpeed, backSpeed;
 import retail.world.session.opcodes;
 import std.algorithm : min;
-import std.math : abs, sqrt, PI;
+import std.math : abs, sqrt, PI, isFinite;
+import retail.world.core.terrain : Terrain, Block;
+import retail.world.core.registry : Position;
 import std.exception : enforce;
 
 enum Decision { accepted, correct, ignored }
@@ -23,7 +25,29 @@ struct Movement
     private enum slack = 1.5;
     private double horizontal = slack, vertical = slack;
 
-    this(Player spawn) { position = grounded = spawn; }
+    private Terrain terrain;
+    Block blocked;
+
+    this(Player spawn, Terrain terrain = null)
+    {
+        position = grounded = spawn;
+        this.terrain = terrain;
+    }
+
+    private Block validate(uint opcode, const MoveReport m, ref float z) const
+    {
+        const floor = terrain.floorAt(m.x,m.y,m.z);
+        if (!isFinite(floor)) return Block.ground;
+        const onFoot = opcode == moveLand || (!airborne && (!m.falling || opcode == moveJump));
+        if (onFoot)
+        {
+            if (abs(floor - z) > 0.35f) return Block.ground;
+            z = floor;
+        }
+        Position from = [position.x,position.y,position.z,position.facing];
+        Position to = [m.x,m.y,z,m.facing];
+        return terrain.trace(from,to,airborne || !onFoot);
+    }
 
     @property Player checkpoint() const { return grounded; }
     @property Player accepted() const { return position; }
@@ -66,8 +90,11 @@ struct Movement
         const rising = airborne && dz > 0;
         const height = vertical + distance + (airborne ? (rising ? 8 : 61) * seconds : 0) - abs(dz);
         const aboveJump = airborne && m.z > grounded.z + 2.2;
-        if (remaining < 0 || height < 0 || aboveJump || abs(m.x) > 17066 || abs(m.y) > 17066 ||
-            abs(m.z) > 10000 || abs(m.facing) > 2 * PI + 0.001)
+        const invalid = remaining < 0 || height < 0 || aboveJump || abs(m.x) > 17066 ||
+            abs(m.y) > 17066 || abs(m.z) > 10000 || abs(m.facing) > 2 * PI + 0.001;
+        float z = m.z;
+        blocked = terrain && !invalid ? validate(opcode,m,z) : Block.none;
+        if (invalid || blocked != Block.none)
         {
             // A correction to a point in mid-air can trigger a loop of
             // land packets. Return to the last accepted ground position.
@@ -80,7 +107,7 @@ struct Movement
         vertical = min(slack, height);
         position.x = m.x;
         position.y = m.y;
-        position.z = m.z;
+        position.z = z;
         position.facing = m.facing;
         tick = m.tick;
         lastMs = nowMs;
@@ -150,4 +177,36 @@ unittest
     assert(mover.apply(moveHeartbeat, MoveReport(7, 6.5f, 0, 1.6f, 0, true), 1400) == ok);
     assert(mover.apply(moveHeartbeat, MoveReport(8, 6.5f, 0, 3, 0, true), 1900) == Decision.correct);
     assert(mover.accepted.z == 0 && mover.accepted.x == 6.5f);
+}
+
+unittest
+{
+    import retail.world.core.terrain : TileData, TileId;
+    auto t = new Terrain;
+    auto tile = new TileData(TileId(32,32));
+    t.tiles[tile.id] = tile;
+    tile.chunks[0].z[] = 1;
+    Player p;
+    p.x = p.y = -4;
+    p.z = 1;
+    auto mover = Movement(p,t);
+    auto m = MoveReport(1,-4,-4,1.1f,0);
+    assert(mover.apply(moveForward,m,0) == Decision.accepted && mover.accepted.z == 1);
+    m.z = 2;
+    assert(mover.apply(moveStop,m,100) == Decision.correct && mover.blocked == Block.ground);
+    mover.acknowledge(1,2,200);
+    m = MoveReport(3,-4,-4,1,0,true);
+    assert(mover.apply(moveJump,m,250) == Decision.accepted);
+    m.tick++;
+    m.z = 2.4f;
+    assert(mover.apply(moveHeartbeat,m,550) == Decision.accepted);
+    assert(mover.checkpoint.z == 1);
+    m.z = 1.8f;
+    assert(mover.apply(moveLand,m,700) == Decision.correct && mover.accepted.z == 1);
+    mover.acknowledge(2,5,750);
+    m = MoveReport(6,-4,-4,1,0,true);
+    assert(mover.apply(moveJump,m,800) == Decision.accepted);
+    m.tick++;
+    m.z = 0.6f;
+    assert(mover.apply(moveHeartbeat,m,1000) == Decision.correct && mover.blocked == Block.ground);
 }

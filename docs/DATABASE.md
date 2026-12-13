@@ -73,6 +73,10 @@ SET item_id=117, quantity=1, chance=50 WHERE entry=900005;
 
 The [inventory schema](../sql/characters/0002-inventory.sql) makes each backpack position unique per owner. The low byte of each instance ID identifies a stack independently of its slot. A pending roll stays attached to the corresponding character and spawn row until claimed or expired. Changes to the rule apply to later kills.
 
+## Trail population
+
+[Migration 0005](../sql/world/0005-trail.sql) adds map 0 placements 12–21 and fires 22–24. The server indexes the placement snapshot by cell at startup and creates [nearby entities](PROTOCOL.md#population-streaming) as the player travels. Changing the database requires a world server restart. Map 0 game objects currently use the decorative campfire format. Keep ID 2 for Rowan’s fire. Each additional fire uses its own spawn ID, template, position and scale. The observer’s character owns both active and distant respawn records.
+
 ## Hostile spawns
 
 The [hostile migration](../sql/world/0004-hostiles.sql) converts the original stationary raider and adds four more. Edit the placement rows to tune their behavior and restart the world server. Spawns 7–11 share template 900005 and its reward rule. An additional hostile template needs faction 14 and its own row in `creature_loot_template`.

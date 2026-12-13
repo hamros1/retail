@@ -3,6 +3,7 @@
     "description": "Standalone WoW 12.1.5.70961 world protocol experiment in D",
     "license": "AGPL-3.0-or-later",
     "targetPath": "bin",
+    "sourceFiles": ["tools/db2/binaryio.d"],
     "sourcePaths": [
         "source"
     ],
@@ -17,6 +18,16 @@
         "-l:libsodium.so.23"
     ],
     "configurations": [
+        {
+            "name": "terrain",
+            "targetName": "worldserver",
+            "targetType": "executable",
+            "mainSourceFile": "source/retail/world/main.d",
+            "versions": ["LocalTerrain"],
+            "sourceFiles": ["tools/db2/casc.d", ".dub/terrain/libcasc.a", "thirdparty/build/libdmnav.a"],
+            "libs": ["stdc++", "z"],
+            "excludedSourceFiles": ["source/retail/auth/main.d"]
+        },
         {
             "name": "worldserver",
             "targetName": "worldserver",

@@ -171,10 +171,10 @@ private struct FieldSession
                         ? createCreature(player, cast(uint)serverMs(), item.guid, item.position, *item.creature,
                             enemy ? event.after.enemyHP : item.creature.health, enemy && event.after.engaged,
                             event.lootable)
-                        : createCampfire(player, item.position, scene.stoked, scene.catalog.fire);
+                        : createCampfire(player, item.position, scene.stoked && item.object.id == 2, *item.object);
                     world.send(updateObject, body);
-                    if (trace) stderr.writefln("Visible %s CREATE body=%s x=%.3f y=%.3f",
-                        item.kind, body.length, item.position[0], item.position[1]);
+                    if (trace) stderr.writefln("Visible %s CREATE body=%s x=%.3f y=%.3f z=%.3f spawn=%s",
+                        item.kind, body.length, item.position[0], item.position[1], item.position[2], item.guid.low);
                     break;
                 case Action.hide:
                     if (sent.unit.target == item.guid)
@@ -191,8 +191,11 @@ private struct FieldSession
                 case Action.stop:
                     world.send(monsterMove, monsterMovement(item.guid, event.spline,
                         item.position, event.destination, event.durationMs));
-                    if (trace) stderr.writefln("%s spawn=%s %s id=%s ms=%s x=%.3f y=%.3f",
-                        item.creature.name, item.guid.low, event.action, event.spline, event.durationMs, item.position[0], item.position[1]);
+                    auto end = event.action == Action.stop ? item.position : event.destination;
+                    if (trace) stderr.writefln("%s spawn=%s %s id=%s ms=%s x=%.3f y=%.3f z=%.3f to=(%.3f,%.3f,%.3f)",
+                        item.creature.name, item.guid.low, event.action, event.spline, event.durationMs,
+                        item.position[0], item.position[1], item.position[2],
+                        end[0], end[1], end[2]);
                     break;
             }
         }
@@ -596,7 +599,12 @@ private bool dispatch(ref Channel connection, bool instance, const Player player
             if (trace) stderr.writefln("Movement %s op=%06X tick=%s x=%.3f y=%.3f z=%.3f facing=%.3f",
                 decision, msg.opcode, report.tick, pos.x, pos.y, pos.z, pos.facing);
             if (decision == Decision.correct)
+            {
+                if (trace && mover.blocked)
+                    stderr.writefln("Terrain rejected reason=%s x=%.3f y=%.3f z=%.3f id=%s",
+                        mover.blocked, report.x, report.y, report.z, mover.correctionId);
                 connection.send(moveTeleport, correction(pos, mover.correctionId));
+            }
             if (decision == Decision.ignored) return true;
             fields.scene.relocate(pos);
             if (fields.opened.low && !fields.scene.loot(fields.lootOwner).count)
@@ -646,8 +654,18 @@ void enterWorld(ref Channel lobby, ref Realm realm, const ref SessionKey session
         route = (cast(ulong)littleEndianToNative!uint(secureRandom!4) << 33) | (1UL << 32) | 1;
         lobby.send(connectTo, redirect(route, port));
         if (realm.trace) stderr.writeln("Sent instance endpoint");
-        ready.add(listener);
-        enforce(Socket.select(ready, null, null, 12.seconds) > 0, "instance connection timed out");
+        const deadline = MonoTime.currTime + 12.seconds;
+        while (true)
+        {
+            ready.reset();
+            ready.add(listener);
+            const left = deadline - MonoTime.currTime;
+            enforce(left > 0.seconds, "instance connection timed out");
+            const count = Socket.select(ready, null, null, left);
+            if (count < 0) continue;
+            enforce(count, "instance connection timed out");
+            break;
+        }
         peer = listener.accept();
     }
     scope(exit) peer.close();
@@ -658,7 +676,7 @@ void enterWorld(ref Channel lobby, ref Realm realm, const ref SessionKey session
     peer.setOption(SocketOptionLevel.SOCKET, SocketOption.RCVTIMEO, 90.seconds);
     import std.process : environment;
     auto fields = FieldSession(player, environment.get("RETAIL_FIELD_DEMO") == "1", content);
-    auto mover = Movement(player);
+    auto mover = Movement(player, content.terrain);
     void checkpoint()
     {
         if (saves) saves.submit(mover.checkpoint, fields.scene.health, fields.scene.respawns(), fields.progress);
@@ -685,8 +703,10 @@ void enterWorld(ref Channel lobby, ref Realm realm, const ref SessionKey session
         if (lobby.wantsWrite) writable.add(lobby.peer);
         if (world.wantsWrite) writable.add(world.peer);
         const count = Socket.select(ready, writable, null, fields.scene.untilNextTick);
-        enforce(count >= 0, "world socket poll failed");
+        // On interruption (-1), still service the simulation and stream
+        // completions. Only a positive result has valid readiness sets.
         auto now = MonoTime.currTime;
+        if (content.terrain) content.terrain.update(mover.accepted.x,mover.accepted.y);
         fields.scene.advance(now - last, Clock.currTime.toUnixTime());
         last = now;
         fields.render(world, mover.accepted, realm.trace);

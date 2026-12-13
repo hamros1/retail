@@ -1,7 +1,7 @@
 /// Map-local identities, spatial bins and one observer's visibility set.
 module retail.world.core.registry;
 
-import retail.creatures : CreatureTemplate;
+import retail.creatures : CreatureTemplate, Campfire;
 import retail.store : Store, Ref, SlotBits;
 import retail.world.core.grid : cellKey, cellKeyAt, cellCoordinate;
 import retail.protocol.fields.generator : PackedGuid;
@@ -17,6 +17,7 @@ struct Entity
     Position position;
     immutable(CreatureTemplate)* creature;
     bool hidden;
+    immutable(Campfire)* object;
 }
 
 alias Handle = Ref!Entity;

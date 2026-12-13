@@ -106,7 +106,8 @@ def process(name, *args, challenge_port=0):
                           stdin=subprocess.DEVNULL, text=True,
                           env=dict(os.environ, RETAIL_CHALLENGE_PORT=str(challenge_port))) as proc:
         try:
-            if not select.select([proc.stdout], [], [], 5)[0]:
+            timeout = 20 if name == "worldserver" and os.getenv("RETAIL_TERRAIN_ROOT") else 5
+            if not select.select([proc.stdout], [], [], timeout)[0]:
                 raise TimeoutError(f"{name} did not start")
             line = proc.stdout.readline().strip()
             if " listening on 127.0.0.1:" not in line:

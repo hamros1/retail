@@ -302,12 +302,24 @@ def run():
             sock.sendall(pack(0x430016, other + struct.pack("<fB", 500, 0), key, 4))
             assert not sock.recv(1)
     sql("UPDATE retail_characters.characters SET health=77,xp=123 WHERE guid=1")
+    # This corpse is outside the login area's active cells. Saving movement
+    # and reconnecting must never erase its unclaimed drop or reset its clock.
+    assert sql("SELECT COUNT(*) FROM retail_world.creature WHERE map_id=0") == "19"
+    assert sql("SELECT COUNT(*) FROM retail_world.gameobject WHERE map_id=0") == "4"
+    sql("""INSERT INTO retail_characters.creature_respawn
+        (guid,spawn_id,ready_at,loot_entry,loot_count,corpse_x,corpse_y,corpse_z,corpse_facing)
+        VALUES (1,20,UNIX_TIMESTAMP()+45,2589,2,-9131,51,79,0)""")
+    remote = "SELECT ready_at,loot_entry,loot_count,corpse_x FROM retail_characters.creature_respawn WHERE guid=1 AND spawn_id=20"
+    saved = sql(remote)
     os.environ["RETAIL_FIELD_DEMO"] = "1"
     entry(-8949.95, True)
     del os.environ["RETAIL_FIELD_DEMO"]
     subprocess.run([DB, "stop"], check=True)
     subprocess.run([DB, "start"], check=True)
     entry(-8949)
+    assert sql(remote) == saved
+    sql("DELETE FROM retail_characters.creature_respawn WHERE guid=1 AND spawn_id=20")
+    print("Remote corpse, loot and respawn deadline survived movement and restart")
     assert sql("SELECT login_count FROM retail_auth.battlenet_accounts WHERE id=1") == "5"
     assert sql("SELECT name FROM retail_world.creature_template WHERE entry=900003") == "Database Scout"
     rewards()

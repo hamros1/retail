@@ -1,7 +1,7 @@
 /// Combat simulation. A player owns one swing clock, each spawn owns its AI.
 module retail.world.core.combat;
 
-import retail.world.core.brain : Brain, ticksPerSecond;
+import retail.world.core.brain : Brain, Motion, ticksPerSecond;
 import retail.world.core.registry : Position, distanceSquared;
 import retail.protocol.fields.generator : PackedGuid;
 import retail.creatures : Spawn;
@@ -155,7 +155,7 @@ struct Enemy
         hp = maximum;
         phase = Phase.evade;
         protectedSpawn = true;
-        if (distanceSquared(pos, spawn.home) > 0.01f) brain.steer(pos, spawn.home, 7f);
+        if (distanceSquared(pos, spawn.home) > 0.01f) brain.goHome(pos);
         else { pos = spawn.home; phase = Phase.idle; }
     }
 
@@ -208,13 +208,18 @@ struct Enemy
             else if (outside) protectedSpawn = false;
             return;
         }
-        if (brain.remaining) brain.tick(pos, eye);
+        if (brain.remaining && brain.tick(pos, eye) == Motion.blocked)
+        {
+            evade(player, guid, brain, pos, spawn, maximum);
+            return;
+        }
+        const sight = brain.canSee(pos,eye);
         const range = distanceSquared(pos, eye);
         if (range > radius * radius || player.target == guid) protectedSpawn = false;
         if (swingWait) --swingWait;
         if (!engaged)
         {
-            if (protectedSpawn || range > radius * radius) return;
+            if (protectedSpawn || !sight || range > radius * radius) return;
             threat.add(self, 1);
             ++player.opponents;
             phase = Phase.pursuit;
@@ -223,21 +228,30 @@ struct Enemy
         if (threat.target != self) return;
         if (repath) --repath;
         // Approach to three yards. Replan at most four times per second.
-        if (range > 3.5f ^^ 2)
+        if (!sight || range > 3.5f ^^ 2)
         {
             if (!repath)
             {
                 Position goal = eye;
-                float scale = 3f / sqrt(range);
-                foreach (i; 0 .. 3) goal[i] += (pos[i] - eye[i]) * scale;
-                if (!brain.remaining || distanceSquared(goal, brain.destination) > 0.5f ^^ 2)
-                    brain.steer(pos, goal, 4.5f);
+                if (sight)
+                {
+                    float scale = 3f / sqrt(range);
+                    foreach (i; 0 .. 3) goal[i] += (pos[i] - eye[i]) * scale;
+                }
+                if (!brain.remaining || distanceSquared(goal, brain.objective) > 0.5f ^^ 2)
+                {
+                    if (!brain.steer(pos, goal, 4.5f))
+                    {
+                        evade(player, guid, brain, pos, spawn, maximum);
+                        return;
+                    }
+                }
                 repath = ticksPerSecond / 4;
             }
         }
         else if (brain.remaining) brain.pause();
 
-        if (range > meleeReach * meleeReach)
+        if (!sight || range > meleeReach * meleeReach)
         {
             phase = Phase.pursuit;
             return;

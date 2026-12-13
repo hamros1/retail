@@ -50,8 +50,7 @@ ubyte[] valuesBlock(const Player player, PackedGuid guid, bool owner, const(ubyt
 
 PackedGuid fireGuid(const Player player, Campfire config = Campfire.init)
 {
-    return PackedGuid(2, (11UL << 58) | (ulong(player.realm) << 42) |
-        (ulong(player.map) << 29) | (cast(ulong)config.entry << 6));
+    return config.guid(player.realm,player.map);
 }
 
 /// A fixed landmark on map 0. Its identity and placement never follow the mover.

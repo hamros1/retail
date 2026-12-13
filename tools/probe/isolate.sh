@@ -50,6 +50,6 @@ bwrap --die-with-parent --unshare-net --unshare-pid --unshare-ipc --unshare-uts 
     --setenv HOME /home/work/home --setenv USER sandbox --setenv XDG_RUNTIME_DIR /home/work/run \
     --setenv WINEPREFIX /home/work/pfx --setenv WINEDEBUG -all \
     --setenv WINEDLLOVERRIDES 'mscoree,mshtml=;dxgi,d3d11=n,b' --setenv RETAIL_EMPTY "$RETAIL_EMPTY" --setenv RETAIL_TRACE 1 --setenv RETAIL_TRY_JOIN "${RETAIL_TRY_JOIN:-0}" \
-    --setenv RETAIL_FIELD_DEMO "${RETAIL_FIELD_DEMO:-0}" \
+    --setenv RETAIL_TERRAIN_ROOT /home/work/World --setenv RETAIL_FIELD_DEMO "${RETAIL_FIELD_DEMO:-0}" \
     --setenv PYTHONDONTWRITEBYTECODE 1 --setenv PYTHONPATH /home/tools/harness \
     bash /home/tools/probe/desktop.sh

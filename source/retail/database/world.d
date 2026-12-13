@@ -65,16 +65,21 @@ Catalog loadCatalog(MySqlConnection db)
         }
         enforce(keeper, "Missing scripted keeper");
         catalog.placements = places.idup;
-        auto objects = db.query!("SELECT t.entry,t.display_id,t.scale,t.stoked_scale,g.x,g.y,g.z,g.facing " ~
-            "FROM retail_world.gameobject g JOIN retail_world.gameobject_template t USING(entry) WHERE g.id=2 AND g.map_id=0")();
-        enforce(objects.length == 1, "Missing campfire");
-        const row = objects[0];
-        auto fire = Campfire(row.get!int(0), row.get!int(1), row.get!float(2), row.get!float(3));
-        foreach (i; 0 .. 4) fire.position[i] = row.get!float(4+i);
-        checkPosition(fire.position);
-        enforce(fire.entry > 0 && fire.entry < (1 << 23) && fire.display > 0 && fire.scale > 0 && fire.stoked > 0,
-            "Invalid campfire");
-        catalog.fire = fire;
+        Campfire[] objects;
+        foreach (row; db.query!("SELECT t.entry,t.display_id,t.scale,t.stoked_scale,g.x,g.y,g.z,g.facing,g.id " ~
+            "FROM retail_world.gameobject g JOIN retail_world.gameobject_template t USING(entry) " ~
+            "WHERE g.map_id=0 ORDER BY g.id=2 DESC,g.id")())
+        {
+            auto fire = Campfire(row.get!int(0), row.get!int(1), row.get!float(2), row.get!float(3));
+            fire.id = row.get!uint(8);
+            foreach (i; 0 .. 4) fire.position[i] = row.get!float(4+i);
+            checkPosition(fire.position);
+            enforce(fire.id && fire.entry > 0 && fire.entry < (1 << 23) && fire.display > 0 &&
+                fire.scale > 0 && fire.stoked > 0, "Invalid campfire");
+            objects ~= fire;
+        }
+        enforce(objects.length && objects[0].id == 2, "Missing scripted campfire");
+        catalog.objects = objects.idup;
         auto menus = db.queryAs!(Menu, "SELECT stoke,restore,goodbye FROM retail_world.gossip_menu WHERE entry=?")(keeperEntry);
         enforce(menus.length == 1, "Missing keeper menu");
         catalog.menu = menus[0];

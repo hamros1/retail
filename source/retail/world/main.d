@@ -34,6 +34,22 @@ private void serve(Socket listener, string directory, bool empty)
     auto db = settings.open();
     scope(exit) if (db) db.close();
     auto content = loadCatalog(db);
+    import retail.world.core.spawner : SpawnIndex;
+    content.index = new SpawnIndex(content.placements, content.objects);
+    content.trace = environment.get("RETAIL_TRACE") == "1";
+    scope(exit) if (content.terrain) content.terrain.close();
+    version (LocalTerrain)
+    {
+        import retail.world.core.stream : WorldMap, camp;
+        auto root = environment.get("RETAIL_TERRAIN_ROOT");
+        if (root.length)
+        {
+            auto terrain = new WorldMap(root,content.trace);
+            content.terrain = terrain;
+            stderr.writefln("Terrain map=0 tile=32,48 chunks=256 solids=%s groups=%s navmesh=ready",
+                terrain.tiles[camp].solids.length, terrain.tiles[camp].groups.length);
+        }
+    }
     if (db) readAccount(db);
     Realm realm;
     realm.emptyRoster = empty;
@@ -56,7 +72,9 @@ private void serve(Socket listener, string directory, bool empty)
         ready.reset();
         ready.add(listener);
         if (issuer !is null) ready.add(issuer);
-        enforce(Socket.select(ready, null, null) > 0, "listener failed");
+        // D returns -1 when a runtime signal interrupts select. Rebuild the
+        // sets and wait again. Actual socket errors throw SocketOSException.
+        if (Socket.select(ready, null, null) < 0) continue;
         bool issuing = issuer !is null && ready.isSet(issuer);
         auto peer = (issuing ? issuer : listener).accept();
         scope(exit) peer.close();
@@ -84,6 +102,11 @@ private void serve(Socket listener, string directory, bool empty)
             auto roster = new Characters(db, account, realm.emptyRoster, content.supplies);
             if (selectCharacter(channel, roster, realm.trace, player))
             {
+                if (content.terrain)
+                {
+                    import retail.world.core.terrain : groundPlayer;
+                    groundPlayer(player, content.terrain);
+                }
                 auto saves = db ? new Checkpoints(settings, account.game, realm.trace) : null;
                 scope(exit) if (saves) saves.finish();
                 enterWorld(channel, realm, session, player, content, saves);

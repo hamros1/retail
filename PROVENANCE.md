@@ -13,6 +13,14 @@ The [MySQL modules](source/retail/mysql) were ported from `source/dmangos/mysql`
 
 The [hostile AI](source/retail/world/core/combat.d) adapts the level-based `aggroRadius` function and its tests from `source/dmangos/world/creatures/ai.d` at dmangos revision `150a2774a39d3d0cb6102fcd709484496c4ffde9`, under AGPL-3.0-or-later. The private scene's threat selection, target switching, pursuit, leash, timers and corpse persistence were implemented locally.
 
+The [population index](source/retail/world/core/spawner.d) and [scene](source/retail/world/core/scene.d) adapt the map cell lookup, spawn ID lookup and delayed corpse restoration approach from dmangos revision `6343e57d2ce2901dd2260aee3b80918f85355e7b` under AGPL-3.0-or-later. The relevant modules under `source/dmangos/world/` are `data/worlddata.d`, `objects/spawnindex.d` and `core/spawner.d`. The map 0 placements, activation distances and character-scoped checkpoints are local to this sandbox.
+
+## Terrain and navigation
+
+The [tile reader](source/retail/world/core/tile.d) uses the existing CASC storage and binary range helpers. The local community listfile identified the map 0 WDT (775971) and camp ADT and object placement files (778027 and 778028). The 32-byte MAID directory entries, MCNK, MDDF and collision layouts and placement axes were checked against [wow.export at 81cc25e](https://github.com/Kruithne/wow.export/tree/81cc25e4c500d2153c503b381eba82a906f52ba8/src/js), specifically `WDTLoader.js`, `ADTLoader.js`, `M2Loader.js` and `M2Renderer.js`. See the [MIT notice](tools/db2/wow.export.txt). The D server calculates terrain heights and swept collision tests locally. No client data is bundled.
+
+The [Recast and Detour sources](thirdparty/recastnavigation) are version 1.6.0 with their [zlib license](thirdparty/recastnavigation/License.txt). They were brought over with [dmnav](thirdparty/dmnav/dmnav.cpp) and its Makefile from dmangos revision `6343e57d2ce2901dd2260aee3b80918f85355e7b`. The [D adapter](source/retail/world/core/navigation.d) adapts the ABI and coordinate convention from `source/dmangos/navigation.d`. The WMO parser uses the group and collision filtering rules in `source/dmangos/extractor/vmaps.d` and the group layouts in wow.export's `WMOLoader.js`. Mesh generation and querying happen in memory.
+
 ## Item metadata
 
 The standalone [DB2 tool](tools/db2) adapts the local retail-to-wrath project's CASC and WDC5 readers and wrath-toolkit's binary range helpers. The WDC reader retains the [wow.export MIT notice](tools/db2/wow.export.txt). The sparse item reader and database import command were written for this sandbox. The reader uses a separately installed CascLib archive. The six seed templates were verified against local build 70961. Drop rules, XP costs and item instance IDs are local choices.

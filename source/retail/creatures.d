@@ -89,6 +89,13 @@ struct Campfire
     int entry = 176274, display = 396;
     float scale = 1.83f, stoked = 2.85f;
     float[4] position = [-8944.95f, -130.493f, 82.546f, 0f];
+    uint id = 2;
+
+    PackedGuid guid(ushort realm, int map = 0) const
+    {
+        return PackedGuid(id, (11UL << 58) | (ulong(realm) << 42) |
+            (ulong(map) << 29) | (ulong(entry) << 6));
+    }
 }
 
 struct Menu
@@ -105,8 +112,15 @@ struct Catalog
     immutable(Supply)[] supplies = defaults;
     immutable(CreatureTemplate)[] types = templates;
     immutable(Spawn)[] placements = spawns[];
-    Campfire fire;
+    immutable(Campfire)[] objects = [Campfire.init];
+    // The keeper menu controls only the original camp's fire.
+    Campfire fire() const { return objects[0]; }
+    import retail.world.core.spawner : SpawnIndex;
+    SpawnIndex index;
+    bool trace;
     Menu menu;
+    import retail.world.core.terrain : Terrain;
+    Terrain terrain;
 
     immutable(CreatureTemplate)* find(uint entry) const
     {

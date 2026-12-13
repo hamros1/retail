@@ -4,11 +4,12 @@ module retail.world.core.brain;
 import retail.creatures : Spawn, Behavior;
 import retail.world.core.registry : Position, distanceSquared;
 import retail.protocol.movement : walkSpeed;
-import std.math : atan2, ceil, cos, sin, sqrt, PI;
+import retail.world.core.terrain : Terrain, Block;
+import std.math : atan2, ceil, cos, isFinite, sin, sqrt, PI;
 import std.random : Xorshift, uniform;
 
 enum ticksPerSecond = 20;
-enum Motion { idle, started, moved }
+enum Motion { idle, started, moved, blocked }
 
 struct Brain
 {
@@ -19,9 +20,15 @@ struct Brain
     private bool greeted;
     private Xorshift random;
 
-    this(immutable(Spawn)* spawn)
+    private Terrain terrain;
+    private Position[] pending, trail;
+    private float pace;
+    private bool returning;
+    Position objective() const { return pending.length ? pending[$-1] : goal; }
+    this(immutable(Spawn)* spawn, Terrain terrain = null)
     {
         this.spawn = spawn;
+        this.terrain = terrain;
         final switch (spawn.behavior)
         {
             case Behavior.patrol: wait = 2 * ticksPerSecond; break;
@@ -41,6 +48,7 @@ struct Brain
     void pause()
     {
         travel = elapsed = 0;
+        pending = null;
         wait = ticksPerSecond;
     }
 
@@ -95,12 +103,67 @@ struct Brain
         }
     }
 
-    // Reuse the same spline, facing and tick interpolation for an AI leg.
-    void steer(ref Position pos, Position destination, float speed)
+    bool canSee(Position pos, Position eye) const
     {
+        return !terrain || terrain.visible(pos,eye);
+    }
+
+    // Reuse the same spline, facing and tick interpolation for an AI leg.
+    bool steer(ref Position pos, Position destination, float speed)
+    {
+        Position[] legs;
+        if (terrain)
+        {
+            legs = terrain.route(pos, destination);
+            if (!legs.length) return false;
+            if (spawn.behavior == Behavior.hostile)
+            {
+                if (!terrain.router && terrain.trace(legs[$-1],spawn.home) != Block.none) return false;
+                // Bound the emergency return trail even during a long chase.
+                if (trail.length + legs.length > 256 && distanceSquared(pos,spawn.home) > 0.0001f)
+                    return false;
+                foreach (ref p; legs)
+                    if (distanceSquared(p,spawn.home) > spawn.leash*spawn.leash) return false;
+            }
+        }
+        returning = false;
+        pace = speed;
+        pending = legs.length ? legs[1..$] : null;
+        start(pos, legs.length ? legs[0] : destination);
+        return true;
+    }
+
+    void goHome(ref Position pos)
+    {
+        pause();
+        returning = true;
+        pace = 7;
+        Position home = spawn.home;
+        auto legs = terrain ? terrain.route(pos,home) : [home];
+        // An interrupted leg may end outside a searchable polygon. Retrace
+        // the validated turns instead of teleporting through an obstacle.
+        if (!legs.length)
+        {
+            import std.algorithm : reverse;
+            legs = trail.reverse;
+        }
+        trail = null;
+        if (!legs.length) return;
+        pending = legs[1..$];
+        start(pos,legs[0]);
+    }
+
+    private void start(ref Position pos, Position destination)
+    {
+        if (terrain && terrain.router && !returning && spawn.behavior == Behavior.hostile)
+        {
+            if (distanceSquared(pos,spawn.home) < 0.0001f) trail = null;
+            if (!trail.length || distanceSquared(pos,trail[$-1]) > 0.0001f)
+                trail ~= pos;
+        }
         goal = destination;
         elapsed = 0;
-        travel = cast(uint)ceil(sqrt(distanceSquared(pos, goal)) * ticksPerSecond / speed);
+        travel = cast(uint)ceil(sqrt(distanceSquared(pos, goal)) * ticksPerSecond / pace);
         auto facing = atan2(goal[1] - pos[1], goal[0] - pos[0]);
         pos[3] = cast(float)(facing < 0 ? facing + 2 * PI : facing);
         origin = pos;
@@ -117,13 +180,48 @@ struct Brain
                 arrived();
                 return Motion.idle;
             }
-            steer(pos, goal, walkSpeed);
+            if (!steer(pos, goal, walkSpeed))
+            {
+                arrived();
+                wait = ticksPerSecond;
+                return Motion.idle;
+            }
             return Motion.started;
         }
         ++elapsed;
+        Position next = pos;
         foreach (axis; 0 .. 3)
-            pos[axis] = origin[axis] + (goal[axis] - origin[axis]) * elapsed / travel;
-        if (elapsed == travel) arrived();
+            next[axis] = origin[axis] + (goal[axis] - origin[axis]) * elapsed / travel;
+        if (terrain)
+        {
+            next[2] = terrain.floorAt(next[0], next[1], pos[2]);
+            // An unpinned tile can disappear between planning and this tick.
+            if (!isFinite(next[2]))
+            {
+                pause();
+                return Motion.blocked;
+            }
+            // A replan can pass behind an obstacle even when both endpoints
+            // have a direct route home. Keep the last safe turn-back point.
+            if (!terrain.router && spawn.behavior == Behavior.hostile && goal != spawn.home &&
+                terrain.trace(next, spawn.home) != Block.none)
+            {
+                pause();
+                return Motion.blocked;
+            }
+        }
+        pos = next;
+        if (elapsed == travel)
+        {
+            if (pending.length)
+            {
+                auto p = pending[0];
+                pending = pending[1..$];
+                start(pos,p);
+                return Motion.started;
+            }
+            arrived();
+        }
         return Motion.moved;
     }
 }
@@ -173,4 +271,45 @@ unittest
         assert(distanceSquared(pos, scout.home) <= (scout.radius + 0.001f) ^^ 2);
     }
     assert(starts > 40);
+}
+
+unittest
+{
+    import retail.world.core.terrain : Solid, Triangle;
+    import retail.world.core.terrain : TileData, TileId;
+    auto t = new Terrain;
+    auto tile = new TileData(TileId(32,32));
+    t.tiles[tile.id] = tile;
+    tile.chunks[0].z[] = 0;
+    Solid obstruction;
+    obstruction.id = 1;
+    obstruction.add(Triangle([-5,-5.5f,0],[-5,-4.5f,0],[-5,-5,3]));
+    tile.solids ~= obstruction;
+    immutable Spawn enemy = Spawn(7,1,[-8,-5,0,0],Behavior.hostile,null,8);
+    auto brain = Brain(&enemy,t);
+    Position pos = [-2,-1,0,0], goal = [-2,-9,0,0];
+    assert(brain.steer(pos,goal,4.5f));
+    Motion motion;
+    while (brain.remaining) motion = brain.tick(pos,goal);
+    assert(motion == Motion.blocked && pos[1] > -5);
+    assert(brain.steer(pos,enemy.home,7));
+    while (brain.remaining) brain.tick(pos,goal);
+    assert(distanceSquared(pos,enemy.home) < 0.0001f);
+}
+
+unittest
+{
+    import retail.world.core.terrain : TileData, TileId;
+    auto t = new Terrain;
+    auto tile = new TileData(TileId(32,32));
+    t.tiles[tile.id] = tile;
+    tile.chunks[0].z[] = 0;
+    immutable Spawn patrol = Spawn(3,1,[-2,-1,0,0],Behavior.patrol,null,0);
+    auto brain = Brain(&patrol,t);
+    Position pos = patrol.home, goal = [-2,-3,0,0];
+    assert(brain.steer(pos,goal,2.5f));
+    const before = pos;
+    t.tiles.remove(tile.id);
+    assert(brain.tick(pos,goal) == Motion.blocked);
+    assert(pos == before && !brain.remaining);
 }

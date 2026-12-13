@@ -4,7 +4,7 @@ import std.bitmanip : nativeToLittleEndian;
 import std.exception : enforce;
 import std.socket : Socket, wouldHaveBlocked;
 import retail.bytes : ByteReader;
-import retail.net.socketio : readExact, sendAll;
+import retail.net.socketio : readExact, sendAll, interrupted;
 
 enum serverHello = "WORLD OF WARCRAFT CONNECTION - SERVER TO CLIENT - V2\n";
 enum clientHello = "WORLD OF WARCRAFT CONNECTION - CLIENT TO SERVER - V2\n";
@@ -41,7 +41,7 @@ struct Channel
     {
         if (!wantsWrite) return;
         auto n = peer.send(output[written .. $]);
-        if (n < 0 && wouldHaveBlocked()) return;
+        if (n < 0 && (interrupted() || wouldHaveBlocked())) return;
         enforce(n > 0, "world send failed");
         written += n;
         if (written == output.length)
@@ -55,7 +55,7 @@ struct Channel
     private bool fill(ubyte[] dest)
     {
         auto n = peer.receive(dest[filled .. $]);
-        if (n < 0 && wouldHaveBlocked()) return false;
+        if (n < 0 && (interrupted() || wouldHaveBlocked())) return false;
         enforce(n > 0, "world peer closed");
         filled += n;
         if (filled < dest.length) return false;
