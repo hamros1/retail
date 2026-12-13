@@ -1,0 +1,59 @@
+{
+    "name": "retail",
+    "description": "Standalone WoW 12.1.5.70961 world protocol experiment in D",
+    "license": "AGPL-3.0-or-later",
+    "targetPath": "bin",
+    "sourcePaths": [
+        "source"
+    ],
+    "importPaths": [
+        "source"
+    ],
+    "libs": [
+        "crypto",
+        "ssl"
+    ],
+    "lflags": [
+        "-l:libsodium.so.23"
+    ],
+    "configurations": [
+        {
+            "name": "worldserver",
+            "targetName": "worldserver",
+            "targetType": "executable",
+            "mainSourceFile": "source/retail/world/main.d",
+            "excludedSourceFiles": [
+                "source/retail/auth/main.d"
+            ]
+        },
+        {
+            "name": "bnetserver",
+            "targetName": "bnetserver",
+            "targetType": "executable",
+            "mainSourceFile": "source/retail/auth/main.d",
+            "excludedSourceFiles": [
+                "source/retail/world/main.d"
+            ]
+        },
+        {
+            "name": "fixture",
+            "targetName": "fixture",
+            "targetType": "executable",
+            "mainSourceFile": "source/retail/world/main.d",
+            "versions": [
+                "Fixture"
+            ],
+            "excludedSourceFiles": [
+                "source/retail/auth/main.d"
+            ]
+        },
+        {
+            "name": "unittest",
+            "targetType": "library",
+            "excludedSourceFiles": [
+                "source/retail/world/main.d",
+                "source/retail/auth/main.d"
+            ]
+        }
+    ]
+}
