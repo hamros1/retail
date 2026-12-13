@@ -220,3 +220,28 @@ unittest
     w.put(ulong(1));
     assert(w.data.ptr is before, "the memory is reused");
 }
+
+/// MSB-first protocol bits. Alignment is explicit.
+struct BitStream
+{
+    ByteWriter bytes;
+    ubyte partial;
+    uint used;
+
+    void put(uint value, uint width)
+    {
+        assert(width <= 32);
+        foreach_reverse (i; 0 .. width)
+        {
+            partial |= ((value >> i) & 1) << (7 - used);
+            if (++used == 8) flush();
+        }
+    }
+
+    void flush()
+    {
+        if (used) bytes.put(partial);
+        partial = 0;
+        used = 0;
+    }
+}

@@ -8,16 +8,16 @@ import retail.world.session.opcodes;
 import std.bitmanip : nativeToLittleEndian;
 import std.datetime.systime : Clock;
 
-void writeRealmName(ref ByteWriter w)
+void writeRealmName(ref ByteWriter w, string label = realmName)
 {
     // Local, external, then two eight-bit lengths packed MSB first.
-    enum n = realmName.length;
-    static assert(n < 256);
-    w.putBytes([ubyte(0x80 | (n >> 2)), ubyte(((n & 3) << 6) | (n >> 2)), ubyte((n & 3) << 6)]);
-    foreach (i; 0 .. 2) w.putBytes(cast(const(ubyte)[]) realmName);
+    const n = label.length;
+    assert(n < 256);
+    w.putBytes([cast(ubyte)(0x80 | (n >> 2)), cast(ubyte)(((n & 3) << 6) | (n >> 2)), cast(ubyte)((n & 3) << 6)]);
+    foreach (i; 0 .. 2) w.putBytes(cast(const(ubyte)[]) label);
 }
 
-ubyte[] success(long now)
+ubyte[] success(long now, string label = realmName)
 {
     ByteWriter w;
     w.put(0u); // OK
@@ -34,7 +34,7 @@ ubyte[] success(long now)
     w.pad(13); // game time billing fields and flags
     w.put(now);
     w.put(realmAddress);
-    writeRealmName(w);
+    writeRealmName(w, label);
     w.put!ubyte(1); // human
     w.put(1u);
     w.putBytes([ubyte(1), 0, 0, 0]); // warrior, no expansion requirements
@@ -63,10 +63,10 @@ private ubyte[] features()
     return w.release();
 }
 
-void initialize(ref Channel channel)
+void initialize(ref Channel channel, string label = realmName)
 {
     auto now = Clock.currTime.toUnixTime();
-    channel.send(authResponse, success(now));
+    channel.send(authResponse, success(now, label));
     // Three 7-bit lengths, then the three names.
     channel.send(timeZones, [ubyte(6), ubyte(12), ubyte(24)] ~ cast(const(ubyte)[])"UTCUTCUTC");
     channel.send(glueFeatures, features());

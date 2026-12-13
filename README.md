@@ -2,9 +2,23 @@
 
 **Enter World works on the installed 12.1.5.70961 client through Burralis 1.6.1.224.** Test, the level 1 human warrior, spawns in Northshire Valley on map 0. [In-world screenshot](bin/world-entry-70961.png) · [Filtered trace](bin/world-entry-70961.log) · [Character selection](bin/character-selection-70961.png).
 
-This is a single-player login experiment. The client can walk around. The server observes basic movement headers and always starts Test at the same position. There are no NPCs, quests, combat or saved changes.
+This is a single-player world simulation. A blue campfire stands ahead and to the left of Test. The server tracks movement on foot and corrects out-of-bounds travel. MariaDB mode saves the last accepted ground position and facing. The in-memory fixture starts fresh each time. The camp has four friendly creatures. Rowan Ashford, the camp keeper, offers a short interaction. Five Briar Hollow Raiders guard the trail beyond camp. Defeating the raider awards XP and opens a chance to loot supplies. MariaDB saves level, XP, inventory, equipment and the potion cooldown between sessions. Quests are still unimplemented.
 
-## Reproduce Enter World on this workstation
+## Play with persistence
+
+Run these commands from this workstation to resume the saved character.
+
+```sh
+cd /home/hampus/retail
+tools/database.py start
+RETAIL_BUILD_PROFILE="$HOME/.config/retail-sandbox/trinitycore-70961.json" tools/database.py run tools/probe.sh --burralis
+```
+
+The [database helper](tools/database.py) starts a separate MariaDB instance with networking disabled. It keeps the databases under `~/.local/share/retail-sandbox/mariadb`. The first run seeds Test and the camp. Running `start` again checks migrations and preserves existing rows. Use `tools/database.py stop` after closing the client to shut down this instance.
+
+[Saved position](bin/persistence-saved-70961.png) · [After a full restart](bin/persistence-restored-70961.png) · [Database setup and tests](docs/DATABASE.md)
+
+## Reproduce Enter World with a fresh in-memory character
 
 ```sh
 cd /home/hampus/retail
@@ -14,6 +28,64 @@ RETAIL_BUILD_PROFILE="$HOME/.config/retail-sandbox/trinitycore-70961.json" tools
 This opt-in profile contains public development material from the pinned TrinityCore revision. It is stored outside the project with owner-only permissions. Use it only for isolated tests. The launcher asks for its own agreements. The successful run declined both optional external connections. Let the harness enter its disposable credentials, then double-click **Sandbox**, select **Test** and click **Enter World**. The first run may show a movement keybinding prompt. Do not enter real account details. Close the window to end the session.
 
 The headless client uses the sandbox's own build and signing material. It can complete the world handshake and read an encrypted roster with Test at level 1 or an empty account.
+
+## Get gear and supplies
+
+1. Approach **Rowan Ashford** near the blue campfire. Right-click him and choose **May I have some gear and supplies?** Keep four slots free for your first kit.
+2. Open the backpack with **B**. Right-click the Worn Shortsword and Flimsy Chain Vest. Press **C** to check your gear, Strength and Armor. To unequip, click an equipped item and then an empty backpack slot.
+3. Right-click a Minor Healing Potion while injured to recover up to 30 HP, even during combat. It has a five-minute cooldown. Tough Jerky heals up to 20 HP outside combat. Return to Rowan to replace used supplies.
+
+| Equipped | Strength | Armor | Damage dealt per hit | Damage taken per hit |
+| --- | ---: | ---: | ---: | ---: |
+| Neither | 10 | 0 | 10 | 16 |
+| Shortsword | 12 | 0 | 20 | 16 |
+| Vest | 10 | 4 | 10 | 12 |
+| Both | 12 | 4 | 20 | 12 |
+
+These are sandbox values. The client uses its own tooltip data, so individual item tooltips may show different numbers. Gear changes require leaving combat. Only chest and main-hand equipment and these two consumables are supported.
+
+[Rowan's menu](bin/supplies-70961.png) · [Character selection](bin/gear-roster-70961.png) · [Equipped after restart](bin/gear-restored-70961.png) · [Combat and healing trace](bin/gear-70961.log)
+
+## Fight the Briar Hollow Raiders
+
+1. From the original spawn position, face the trail between the two guards. Right-click the central **Briar Hollow Raider**. Tab can select a different enemy farther away.
+2. Hold **W** for about one second and stop. At level 1, the raider notices you at eight yards and closes the distance. Within five yards, each side swings every two seconds. The raider takes four hits to defeat unarmed or two with the shortsword.
+3. Right-click the corpse within 15 seconds and click **Linen Cloth**. Press **B** to open the backpack. Move the stack to another slot by clicking the item and then the destination.
+4. The raider returns five seconds after the corpse disappears. Start another attack. With the default rewards, the second kill gets a fresh Test to level 2. Loot again to increase the same stack to four. Back away before quitting if you want to avoid combat on login.
+
+[Open loot window](bin/loot-70961.png) · [Level 2 and stacked cloth](bin/rewards-70961.png) · [Backpack after restart](bin/rewards-relogin-70961.png) · [Import items and tune rewards](docs/DATABASE.md#items-and-rewards)
+
+To pull two enemies at once, equip Rowan's supplies and walk between the central raider and a flanking raider. Right-click one, then the other after the first falls. Each corpse has its own loot window and timer. Defeating all five with the default rewards takes a new character to level 3 with 100 XP.
+
+[Two simultaneous attackers](bin/double-pull-70961.png) · [One raider still fighting](bin/solo-left-70961.png) · [Two lootable corpses](bin/two-corpses-70961.png) · [Fifth kill](bin/five-kills-70961.png) · [Filtered trace](bin/hostiles-70961.log)
+
+To disengage, retreat more than 13 yards from each attacker's starting position. The raiders return home and recover full HP. Movement follows straight lines and can cross scenery. To test player death, stay in range and type `/stopattack`. The raider continues attacking. Leave the death prompt alone and Test will revive in place after five seconds. After either respawn, attack again or leave the detection radius and return to restart combat.
+
+[Live melee](bin/combat-melee-70961.png) · [Player defeat](bin/combat-defeat-70961.png) · [Automatic revival](bin/combat-revive-70961.png) · [Filtered trace](bin/combat-70961.log) · [Combat rules](docs/PROTOCOL.md#melee-combat)
+
+## Talk to Rowan Ashford
+
+Enter World and look for **Rowan Ashford** patrolling near the blue campfire. Right-click Rowan during a walk. Rowan stops while the menu is open and resumes the same leg one second after it closes. Choose **Could you stoke the fire?** to enlarge the fire. Speak to Rowan again and choose **Let the fire die down.** to restore its original size. **Goodbye** closes the menu without changing the fire.
+
+Press **Escape** to clear the target. Step back several yards and try again. Rowan can still be targeted from a distance, but the server requires Test to be within five yards to use the menu. The fire resets on the next login. No demo flag is required.
+
+## Meet the guards and scout
+
+The two **Valley Watch** guards share a creature template. Click each one to switch targets. Starting at the login position, hold **W** for about 0.9 seconds, then stop. Each guard steps toward you when you come within six yards of their post. Hold **S** for about 1.4 seconds to back away. The guards return when you are eight yards from their respective posts.
+
+**Ellis Reed** wanders to the left of the campfire, even when Rowan is talking. Zoom out a couple of steps to keep Ellis in view. If the names are hidden, type `/console UnitNameNPC 1` in the test client.
+
+## Check patrols and visibility
+
+Stand still for about 15 seconds to see Rowan complete a three-waypoint circuit. Stoke the fire, face the original direction and hold **S** for about 6.5 seconds. The target clears and all nine creatures and the fire disappear. Hold **W** for about four seconds to return. The fire should still be enlarged and Rowan should have kept patrolling.
+
+The [world loop](docs/PROTOCOL.md#world-loop-and-visibility) runs at 20 Hz. The visibility distances are intentionally short for this local test. Objects appear within 24 yards and disappear beyond 28 yards.
+
+## Check movement and the campfire
+
+Walk past the stationary campfire, turn around and return. For the jumping regression check, hold **W**, press **Space**, then release **W** before landing. Test should keep moving through the jump without snapping back. The fire has no collision or damage effects.
+
+The probe prints the accepted coordinates and facing in the server log on exit. See [movement and world objects](docs/PROTOCOL.md#movement-and-world-objects) for the limits of the on-foot model.
 
 ## Try incremental updates
 

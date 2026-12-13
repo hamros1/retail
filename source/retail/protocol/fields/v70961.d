@@ -3,6 +3,7 @@
 /// All float defaults are explicit because D initializes floats to NaN.
 module retail.protocol.fields.v70961;
 
+static import retail.bytes;
 import retail.protocol.fields.generator : WireRecord, Bits, ZeroBits, EmptyList, EmptyCString24,
     PackedGuid, SizedName, Collection, CollectionData, Change, Projection;
 
@@ -37,6 +38,15 @@ import retail.protocol.fields.generator : WireRecord, Bits, ZeroBits, EmptyList,
     uint modifiedAppearance;
     ubyte transmogSlot, sheatheCategory;
     Bits!2 transmogAndIllusion;
+
+    // In VALUES each changed equipment slot carries its own nested mask.
+    void writeNested(ref retail.bytes.ByteWriter w) const
+    {
+        import retail.protocol.fields.generator : writeMember;
+        w.put!ubyte(0xff);
+        w.put!ubyte(cast(ubyte)(0xe0 | (transmogAndIllusion.value << 3)));
+        static foreach (i; 0 .. 8) writeMember!i(w, this);
+    }
 }
 
 @WireRecord struct Stat
@@ -195,6 +205,9 @@ import retail.protocol.fields.generator : WireRecord, Bits, ZeroBits, EmptyList,
 
 // Change(parent bit, field bit) uses the update mask, independent of CREATE order.
 // For arrays the field bit is the start of the first column of element bits.
+/// These fields require owner, empath or extended unit visibility.
+struct RestrictedUnitField {}
+
 @Projection(5, 230)
 @WireRecord struct UnitData
 {
@@ -209,7 +222,7 @@ import retail.protocol.fields.generator : WireRecord, Bits, ZeroBits, EmptyList,
     @Change(0, 13) int spellOverrideNameID;
     @Change(0, 14) PackedGuid charm;
     @Change(0, 15) PackedGuid summon;
-    @Change(0, 16) PackedGuid critter;
+    @RestrictedUnitField @Change(0, 16) PackedGuid critter;
     @Change(0, 17) PackedGuid charmedBy;
     @Change(0, 18) PackedGuid summonedBy;
     @Change(0, 19) PackedGuid createdBy;
@@ -232,7 +245,7 @@ import retail.protocol.fields.generator : WireRecord, Bits, ZeroBits, EmptyList,
     @Change(32, 37) uint overrideDisplayPowerID;
     @Change(32, 38) long health;
     @Change(139, 140) Power[10] powers;
-    @Change(139, 160) PowerRegen[10] regen;
+    @RestrictedUnitField @Change(139, 160) PowerRegen[10] regen;
     @Change(32, 39) long maxHealth;
     @Change(32, 40) int level;
     @Change(32, 41) int effectiveLevel;
@@ -249,7 +262,7 @@ import retail.protocol.fields.generator : WireRecord, Bits, ZeroBits, EmptyList,
     @Change(32, 51) uint flags4;
     @Change(32, 52) uint auraState;
     @Change(184, 185) uint[2] attackRoundBaseTime;
-    @Change(32, 53) uint rangedAttackRoundBaseTime;
+    @RestrictedUnitField @Change(32, 53) uint rangedAttackRoundBaseTime;
     @Change(32, 54) float boundingRadius = 0;
     @Change(32, 55) float combatReach = 0;
     @Change(32, 56) float displayScale = 0;
@@ -259,10 +272,10 @@ import retail.protocol.fields.generator : WireRecord, Bits, ZeroBits, EmptyList,
     @Change(32, 60) float nativeXDisplayScale = 0;
     @Change(32, 61) int mountDisplayID;
     @Change(32, 62) int cosmeticMountDisplayID;
-    @Change(32, 63) float minDamage = 0;
-    @Change(64, 65) float maxDamage = 0;
-    @Change(64, 66) float minOffHandDamage = 0;
-    @Change(64, 67) float maxOffHandDamage = 0;
+    @RestrictedUnitField @Change(32, 63) float minDamage = 0;
+    @RestrictedUnitField @Change(64, 65) float maxDamage = 0;
+    @RestrictedUnitField @Change(64, 66) float minOffHandDamage = 0;
+    @RestrictedUnitField @Change(64, 67) float maxOffHandDamage = 0;
     @Change(64, 68) ubyte standState;
     @Change(64, 69) ubyte petTalentPoints;
     @Change(64, 70) ubyte visFlags;
@@ -280,33 +293,33 @@ import retail.protocol.fields.generator : WireRecord, Bits, ZeroBits, EmptyList,
     @Change(64, 82) float modTimeRate = 0;
     @Change(64, 83) int createdBySpell;
     @Change(64, 84) int emoteState;
-    @Change(187, 188) Stat[5] stats;
-    @Change(208, 209) int[7] resistances;
-    @Change(208, 216) ResistanceMod[7] resistanceMods;
+    @RestrictedUnitField @Change(187, 188) Stat[5] stats;
+    @RestrictedUnitField @Change(208, 209) int[7] resistances;
+    @RestrictedUnitField @Change(208, 216) ResistanceMod[7] resistanceMods;
     @Change(64, 85) int baseMana;
-    @Change(64, 86) int baseHealth;
+    @RestrictedUnitField @Change(64, 86) int baseHealth;
     @Change(64, 87) ubyte sheatheState;
     @Change(64, 88) ubyte pvpFlags;
     @Change(64, 89) ubyte petFlags;
     @Change(64, 90) ubyte shapeshiftForm;
-    @Change(64, 91) int attackPower;
-    @Change(64, 92) int attackPowerModPos;
-    @Change(64, 93) int attackPowerModNeg;
-    @Change(64, 94) float attackPowerMultiplier = 0;
-    @Change(64, 95) int attackPowerModSupport;
-    @Change(96, 97) int rangedAttackPower;
-    @Change(96, 98) int rangedAttackPowerModPos;
-    @Change(96, 99) int rangedAttackPowerModNeg;
-    @Change(96, 100) float rangedAttackPowerMultiplier = 0;
-    @Change(96, 101) int rangedAttackPowerModSupport;
-    @Change(96, 102) int mainHandWeaponAttackPower;
-    @Change(96, 103) int offHandWeaponAttackPower;
-    @Change(96, 104) int rangedWeaponAttackPower;
-    @Change(96, 105) int setAttackSpeedAura;
-    @Change(96, 106) float lifesteal = 0;
-    @Change(96, 107) float minRangedDamage = 0;
-    @Change(96, 108) float maxRangedDamage = 0;
-    @Change(96, 109) float manaCostMultiplier = 0;
+    @RestrictedUnitField @Change(64, 91) int attackPower;
+    @RestrictedUnitField @Change(64, 92) int attackPowerModPos;
+    @RestrictedUnitField @Change(64, 93) int attackPowerModNeg;
+    @RestrictedUnitField @Change(64, 94) float attackPowerMultiplier = 0;
+    @RestrictedUnitField @Change(64, 95) int attackPowerModSupport;
+    @RestrictedUnitField @Change(96, 97) int rangedAttackPower;
+    @RestrictedUnitField @Change(96, 98) int rangedAttackPowerModPos;
+    @RestrictedUnitField @Change(96, 99) int rangedAttackPowerModNeg;
+    @RestrictedUnitField @Change(96, 100) float rangedAttackPowerMultiplier = 0;
+    @RestrictedUnitField @Change(96, 101) int rangedAttackPowerModSupport;
+    @RestrictedUnitField @Change(96, 102) int mainHandWeaponAttackPower;
+    @RestrictedUnitField @Change(96, 103) int offHandWeaponAttackPower;
+    @RestrictedUnitField @Change(96, 104) int rangedWeaponAttackPower;
+    @RestrictedUnitField @Change(96, 105) int setAttackSpeedAura;
+    @RestrictedUnitField @Change(96, 106) float lifesteal = 0;
+    @RestrictedUnitField @Change(96, 107) float minRangedDamage = 0;
+    @RestrictedUnitField @Change(96, 108) float maxRangedDamage = 0;
+    @RestrictedUnitField @Change(96, 109) float manaCostMultiplier = 0;
     @Change(96, 110) float maxHealthModifier = 0;
     @Change(96, 111) float hoverHeight = 0;
     @Change(96, 112) int minItemLevelCutoff;
@@ -366,7 +379,7 @@ import retail.protocol.fields.generator : WireRecord, Bits, ZeroBits, EmptyList,
     Quest[175] questLog;
     EmptyList questLogQuestIdToIndex;
     EmptyList questSessionQuestLog;
-    VisibleItem[19] visibleItems;
+    @Change(229, 230) VisibleItem[19] visibleItems;
     @Change(0, 26) int playerTitle;
     @Change(0, 27) int fakeInebriation;
     @Change(0, 28) uint virtualPlayerRealm;
@@ -566,4 +579,26 @@ import retail.protocol.fields.generator : WireRecord, Bits, ZeroBits, EmptyList,
     UnitData unit;
     PlayerData player;
     ActivePlayerData active;
+}
+
+/// Public game object CREATE, without effects or optional assist actions.
+@WireRecord struct GameObjectData
+{
+    int displayID;
+    uint spellVisual, stateVisual, stateAnim, stateAnimKit;
+    EmptyList stateWorldEffects;
+    uint questObjective;
+    PackedGuid createdBy, guild;
+    uint flags, flagsB;
+    float[4] parentRotation = [0f, 0f, 0f, 1f];
+    int faction;
+    byte state = 1, typeId;
+    ubyte percentHealth = 100;
+    uint artKit;
+    EmptyList doodadSets;
+    uint customParam;
+    int level;
+    uint animGroup, widgetItem, widgetQuality, widgetCount;
+    EmptyList worldEffects;
+    ZeroBits!1 noAssistAction;
 }

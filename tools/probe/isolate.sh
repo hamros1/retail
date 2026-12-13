@@ -26,12 +26,25 @@ if [[ -n ${RETAIL_BUILD_PROFILE:-} ]]; then
     }
     profile=(--ro-bind "$RETAIL_BUILD_PROFILE" /home/build.json)
 fi
+database=()
+if [[ -n ${RETAIL_DB_SOCKET:-} ]]; then
+    test -S "$RETAIL_DB_SOCKET"
+    test -f "$RETAIL_DB_PASSWORD_FILE"
+    database=(--ro-bind "$RETAIL_DB_SOCKET" /run/retail.sock
+        --ro-bind "$RETAIL_DB_PASSWORD_FILE" /run/retail.password
+        --setenv RETAIL_DB_SOCKET /run/retail.sock
+        --setenv RETAIL_DB_PASSWORD_FILE /run/retail.password)
+    if [[ -n ${RETAIL_DB_LIBRARY:-} ]]; then
+        database+=(--ro-bind "$RETAIL_DB_LIBRARY" /run/libmariadb.so.3
+            --setenv RETAIL_DB_LIBRARY /run/libmariadb.so.3)
+    fi
+fi
 bwrap --die-with-parent --unshare-net --unshare-pid --unshare-ipc --unshare-uts \
     --ro-bind / / --dev-bind /dev /dev --tmpfs /dev/shm --proc /proc --tmpfs /tmp --tmpfs /run --tmpfs /home \
     --bind "$work/trust" /etc/ssl/certs --ro-bind "$work/hosts" /etc/hosts \
     --ro-bind "$runner" /home/wine --ro-bind "$deps" /home/deps --bind "$work" /home/work \
     "${profile[@]}" "${archives[@]}" --ro-bind "$PWD/tools" /home/tools --ro-bind "$PWD/bin" /home/bin \
-    --chdir /home/work --clearenv "${display[@]}" --setenv DISPLAY :75 --setenv LANG C.UTF-8 \
+    --chdir /home/work --clearenv "${database[@]}" "${display[@]}" --setenv DISPLAY :75 --setenv LANG C.UTF-8 \
     --setenv PATH /home/deps/usr/bin:/home/wine/bin:/usr/bin:/usr/sbin:/bin \
     --setenv LD_LIBRARY_PATH /home/deps/usr/lib/x86_64-linux-gnu \
     --setenv HOME /home/work/home --setenv USER sandbox --setenv XDG_RUNTIME_DIR /home/work/run \

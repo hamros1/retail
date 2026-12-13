@@ -1,9 +1,10 @@
 /// 70961 CREATE and VALUES updates for the single local human warrior.
 module retail.protocol.self;
 
+import retail.protocol.objects : singleBlock, standingMovement, valuesBlock;
 import retail.bytes : ByteWriter;
 import retail.clientversion : realmAddress, buildNumber;
-import retail.protocol.charscreen : Player, writeGuid, name, warriorSpec;
+import retail.protocol.charscreen : Player, writeGuid, warriorSpec;
 import retail.protocol.fields.generator : writeCreate;
 import retail.protocol.fields.delta : changedFields;
 import retail.protocol.fields.v70961 : SelfFields;
@@ -11,19 +12,22 @@ import retail.protocol.fields.v70961 : SelfFields;
 static assert(buildNumber == 70961, "select the matching self-update schema");
 
 /// Character defaults belong to the sandbox, independently of wire layout.
-SelfFields initialFields()
+SelfFields initialFields(const Player avatar = Player.init)
 {
     SelfFields data;
     with (data.unit)
     {
-        displayID = nativeDisplayID = 49;
+        sex = avatar.sex;
+        displayID = nativeDisplayID = avatar.sex ? 50 : 49;
         spellEmpowerStage = -1;
         race = classId = playerClassId = 1;
         creatureType = 7; // humanoid
         displayPower = 1; // rage
-        health = maxHealth = baseHealth = 100;
+        health = avatar.hp;
+        maxHealth = baseHealth = 100;
         powers[0].maximum = 1000;
-        level = effectiveLevel = factionTemplate = 1;
+        level = effectiveLevel = avatar.level;
+        factionTemplate = 1;
         flags = 8; // player controlled
         attackRoundBaseTime[] = rangedAttackRoundBaseTime = 2000;
         boundingRadius = 0.306f;
@@ -36,10 +40,15 @@ SelfFields initialFields()
     }
     data.player.virtualPlayerRealm = realmAddress;
     data.player.currentSpecID = warriorSpec;
-    data.player.name.text = name;
+    data.player.name.text = avatar.label;
+    data.player.customizations.replace(avatar.choices);
+    import retail.rewards : threshold;
+    import retail.protocol.rewards : projectBag;
+    projectBag(data, avatar, avatar.bag);
+    data.active.xp = avatar.xp;
     with (data.active)
     {
-        nextLevelXP = 400;
+        nextLevelXP = threshold(avatar.level);
         foreach (ref rest; restInfo) rest.state = 2;
         foreach (ref school; schools) school.damage = school.healing = 1;
         foreach (ref weapon; weapons) weapon.damage = weapon.speed = 1;
@@ -54,7 +63,7 @@ SelfFields initialFields()
 
 ubyte[] createSelf(const Player player, uint ticks)
 {
-    auto fields = initialFields();
+    auto fields = initialFields(player);
     return createSelf(player, ticks, fields);
 }
 
@@ -67,17 +76,8 @@ ubyte[] createSelf(const Player player, uint ticks, const ref SelfFields fields)
     block.putBytes([ubyte(0x8c), 0, 0x80]); // position, self, movement, active player
     block.put(0u); // no pauses
     writeGuid(block, player);
-    block.put(0UL); // standing
-    block.put(ticks);
-    foreach (v; [player.x, player.y, player.z, player.facing]) block.put(v);
-    block.pad(16); // pitch, step height, removed forces, move index
-    block.put(1.0f); // gravity
-    block.pad(2); // no transport, fall, spline or movement extensions
-    foreach (speed; [2.5f, 7f, 4.5f, 4.722222f, 2.5f, 7f, 4.5f, 3.141593f, 3.141593f])
-        block.put(speed);
-    block.put(0u); // no movement forces
-    block.put(1.0f);
-    block.pad(17 * 4 + 2); // flight parameters, no spline, no scenes or runes
+    standingMovement(block, ticks, [player.x, player.y, player.z, player.facing]);
+    block.pad(1); // no scenes or runes
     const sizePosition = block.length;
     block.put(0u);
     // Owner + party visibility, CGObject, unit and player tags, end, object present.
@@ -94,27 +94,8 @@ ubyte[] updateSelf(const Player player, const ref SelfFields before, const ref S
 {
     auto values = changedFields(before, after);
     if (!values.length) return null;
-    ByteWriter block;
-    block.put!ubyte(0); // VALUES
-    writeGuid(block, player);
-    block.put(cast(uint)(3 + values.length));
-    block.putBytes([ubyte(1), 0, 3]); // owner, unchanged fragment IDs, present + dirty
-    block.putBytes(values);
-    return singleBlock(player, block.data);
-}
-
-private ubyte[] singleBlock(const Player player, const(ubyte)[] block)
-{
-    import retail.protocol.limits : maxFrame;
-    import std.exception : enforce;
-    enforce(block.length + 11 + 4 <= maxFrame, "object update exceeds frame limit");
-    ByteWriter update;
-    update.put(cast(ushort)player.map);
-    update.put(1u);
-    update.put!ubyte(0x80); // no removals
-    update.put(cast(uint)block.length);
-    update.putBytes(block);
-    return update.release();
+    import retail.protocol.fields.generator : PackedGuid;
+    return valuesBlock(player, PackedGuid(player.id, player.guidHigh), true, values);
 }
 
 unittest

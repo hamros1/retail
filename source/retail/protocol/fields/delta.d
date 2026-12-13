@@ -1,36 +1,11 @@
 /// 70961 VALUES updates, generated from the same records as CREATE.
 module retail.protocol.fields.delta;
 
-import retail.bytes : ByteWriter;
+import retail.bytes : ByteWriter, BitStream;
 import retail.protocol.fields.generator;
 import std.algorithm : min, sort;
 import std.exception : enforce;
 import std.traits : Unqual, getUDAs, isStaticArray;
-
-/// The change mask and list masks share a bit stream. Alignment is explicit.
-private struct BitStream
-{
-    ByteWriter bytes;
-    ubyte partial;
-    uint used;
-
-    void put(uint value, uint width)
-    {
-        assert(width <= 32);
-        foreach_reverse (i; 0 .. width)
-        {
-            partial |= ((value >> i) & 1) << (7 - used);
-            if (++used == 8) flush();
-        }
-    }
-
-    void flush()
-    {
-        if (used) bytes.put(partial);
-        partial = 0;
-        used = 0;
-    }
-}
 
 private struct ListChange
 {
@@ -101,7 +76,8 @@ private struct Changes(uint size)
         if (before == after) return;
         mark(bit);
         ByteWriter value;
-        writeCreate(value, after);
+        static if (__traits(hasMember, T, "writeNested")) after.writeNested(value);
+        else writeCreate(value, after);
         arrays ~= ArrayChange((field.parent * size + row) * size + bit, value.release());
     }
 
@@ -115,7 +91,9 @@ private struct Changes(uint size)
         {
             foreach (uint i; 0 .. F.length)
             {
-                static if (is(typeof(F.init[0]) == struct) && !is(typeof(F.init[0]) == PackedGuid))
+                static if (__traits(hasMember, typeof(F.init[0]), "writeNested"))
+                    cell(field, i, field.bit + i, before[i], after[i]);
+                else static if (is(typeof(F.init[0]) == struct) && !is(typeof(F.init[0]) == PackedGuid))
                 {
                     static foreach (j; 0 .. F.init[0].tupleof.length)
                         cell(field, i, cast(uint)(field.bit + j * F.length + i),

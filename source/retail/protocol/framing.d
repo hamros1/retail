@@ -2,7 +2,7 @@ module retail.protocol.framing;
 
 import std.bitmanip : nativeToLittleEndian;
 import std.exception : enforce;
-import std.socket : Socket;
+import std.socket : Socket, wouldHaveBlocked;
 import retail.bytes : ByteReader;
 import retail.net.socketio : readExact, sendAll;
 
@@ -21,7 +21,63 @@ struct Channel
     Socket peer;
     private ulong received, sent;
     private ubyte[32] key;
-    private bool encrypted;
+    private bool encrypted, polling;
+    private ubyte[16] prefix;
+    private ubyte[] payload, output;
+    private size_t filled, written;
+    private enum queueLimit = 4 * maxFrame;
+
+    /// After login both sockets share the simulation loop. Keep partial
+    /// frames private to their own channel and bound unsent data.
+    void startPolling()
+    {
+        peer.blocking = false;
+        polling = true;
+    }
+
+    bool wantsWrite() const { return output.length != written; }
+
+    void flush()
+    {
+        if (!wantsWrite) return;
+        auto n = peer.send(output[written .. $]);
+        if (n < 0 && wouldHaveBlocked()) return;
+        enforce(n > 0, "world send failed");
+        written += n;
+        if (written == output.length)
+        {
+            written = 0;
+            output.length = 0;
+            output.assumeSafeAppend();
+        }
+    }
+
+    private bool fill(ubyte[] dest)
+    {
+        auto n = peer.receive(dest[filled .. $]);
+        if (n < 0 && wouldHaveBlocked()) return false;
+        enforce(n > 0, "world peer closed");
+        filled += n;
+        if (filled < dest.length) return false;
+        filled = 0;
+        return true;
+    }
+
+    /// Consume at most one frame per readiness notification to keep both
+    /// channels and the world clock making progress under continuous input.
+    bool pollMessage(out Message msg)
+    {
+        assert(polling);
+        if (!payload.length)
+        {
+            if (!fill(prefix[])) return false;
+            payload = new ubyte[frameSize(prefix[])];
+        }
+        if (!fill(payload)) return false;
+        msg = decode(prefix[], payload);
+        payload = null;
+        return true;
+    }
 
     /// Plaintext challenge and negotiation packets also advance the counters.
     void enable(const(ubyte)[32] sessionKey)
@@ -33,10 +89,20 @@ struct Channel
 
     Message receive()
     {
+        assert(!polling);
         auto header = readExact(peer, 16);
+        return decode(header, readExact(peer, frameSize(header)));
+    }
+
+    private static uint frameSize(const(ubyte)[] header)
+    {
         auto n = ByteReader(header).read!uint;
         enforce(n >= 4 && n <= maxFrame, "invalid packet length");
-        auto data = readExact(peer, n);
+        return n;
+    }
+
+    private Message decode(ubyte[] header, ubyte[] data)
+    {
         if (encrypted)
             crypt(false, data, header[4 .. 16], received, "CLNT");
         else
@@ -54,6 +120,22 @@ struct Channel
         if (encrypted)
             crypt(true, data, header[4 .. 16], sent, "SRVR");
         ++sent;
+        if (polling)
+        {
+            enforce(output.length - written + header.length + data.length <= queueLimit,
+                "slow world reader");
+            if (written)
+            {
+                import core.stdc.string : memmove;
+                memmove(output.ptr, output.ptr + written, output.length - written);
+                output.length -= written;
+                output.assumeSafeAppend();
+                written = 0;
+            }
+            output ~= header[];
+            output ~= data;
+            return;
+        }
         sendAll(peer, header[]);
         sendAll(peer, data);
     }
@@ -93,4 +175,33 @@ private extern(C)
     int EVP_CIPHER_CTX_ctrl(void*, int, int, void*);
     int EVP_CipherUpdate(void*, ubyte*, int*, const(ubyte)*, int);
     int EVP_CipherFinal_ex(void*, ubyte*, int*);
+}
+
+unittest
+{
+    import std.exception : assertThrown;
+    import std.socket : socketPair;
+    auto pair = socketPair();
+    scope(exit) foreach (socket; pair) socket.close();
+    Channel channel;
+    channel.peer = pair[0];
+    channel.startPolling();
+    Message msg;
+    assert(!channel.pollMessage(msg));
+    ubyte[20] packet;
+    packet[0] = 4;
+    packet[16] = 1;
+    foreach (i; 0 .. packet.length)
+    {
+        sendAll(pair[1], packet[i .. i + 1]);
+        assert(channel.pollMessage(msg) == (i == packet.length - 1));
+    }
+    assert(msg.opcode == 1 && msg.body.length == 0);
+    channel.send(1, null);
+    assert(channel.wantsWrite);
+    channel.flush();
+    assert(!channel.wantsWrite && readExact(pair[1], packet.length) == packet[]);
+    auto large = new ubyte[maxFrame - 4];
+    foreach (i; 0 .. 3) channel.send(1, large);
+    assertThrown!Exception(channel.send(1, large));
 }

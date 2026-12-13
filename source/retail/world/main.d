@@ -16,6 +16,10 @@ import retail.protocol.framing : Channel;
 import retail.protocol.initial : initialize;
 import retail.world.session.selection : selectCharacter;
 import retail.world.session.instance : enterWorld;
+import retail.database.account;
+import retail.database.checkpoint;
+import retail.database.world;
+import retail.database.characters;
 import retail.protocol.charscreen : Player;
 
 private void announce(Socket listener, string label)
@@ -26,6 +30,11 @@ private void announce(Socket listener, string label)
 
 private void serve(Socket listener, string directory, bool empty)
 {
+    auto settings = Settings.local();
+    auto db = settings.open();
+    scope(exit) if (db) db.close();
+    auto content = loadCatalog(db);
+    if (db) readAccount(db);
     Realm realm;
     realm.emptyRoster = empty;
     realm.trace = environment.get("RETAIL_TRACE") == "1";
@@ -66,10 +75,19 @@ private void serve(Socket listener, string directory, bool empty)
             // Character selection can be idle between client keepalives.
             import core.time : seconds;
             peer.setOption(SocketOptionLevel.SOCKET, SocketOption.RCVTIMEO, 90.seconds);
-            initialize(channel);
+            auto account = readAccount(db);
+            enforce(account.id == realm.tickets.accountId && account.game == realm.tickets.gameId,
+                "Realm ticket owner changed");
+            initialize(channel, account.realm);
             Player player;
-            if (selectCharacter(channel, realm.emptyRoster, realm.trace, player))
-                enterWorld(channel, realm, session, player);
+            player.realmLabel = account.realm;
+            auto roster = new Characters(db, account, realm.emptyRoster, content.supplies);
+            if (selectCharacter(channel, roster, realm.trace, player))
+            {
+                auto saves = db ? new Checkpoints(settings, account.game, realm.trace) : null;
+                scope(exit) if (saves) saves.finish();
+                enterWorld(channel, realm, session, player, content, saves);
+            }
         }
         catch (Exception e) { stderr.writeln(e.msg); }
     }

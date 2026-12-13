@@ -18,6 +18,7 @@ struct Tickets
     private Secrets secrets;
     private MonoTime expires;
     private bool issued;
+    uint accountId, gameId;
 
     Key issue(const ref Secrets sharedKeys, MonoTime now = MonoTime.currTime)
     {
@@ -31,7 +32,13 @@ struct Tickets
     /// The issuer uses a private Unix socket. TCP clients never reach this path.
     void registerJoin(Socket issuer)
     {
+        import retail.bytes : ByteReader;
+        auto owner = ByteReader(readExact(issuer, 8));
+        auto account = owner.read!uint;
+        auto game = owner.read!uint;
         Secrets sharedKeys = readExact(issuer, 64)[0 .. 64];
+        accountId = account;
+        gameId = game;
         auto ticket = issue(sharedKeys);
         sendAll(issuer, ticket[]);
     }

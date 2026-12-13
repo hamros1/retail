@@ -1,6 +1,8 @@
 /// GameUtilities v2 for one local account and one realm.
 module retail.auth.realms;
 
+import retail.database.account : Account;
+import retail.mysql : MySqlConnection;
 import retail.auth.protobuf : Fields, Proto;
 import retail.clientversion;
 import retail.crypto.random : secureRandom;
@@ -77,6 +79,8 @@ string commandName(string raw)
 
 struct Discovery
 {
+    Account identity;
+    MySqlConnection db;
     string directory;
     ushort worldPort;
     bool emptyRoster;
@@ -114,8 +118,8 @@ struct Discovery
         {
             case "Command_RealmListTicketRequest_v1":
                 enforce("Param_Identity" in params && "Param_ClientInfo" in params, "missing account");
-                auto identity = info(params["Param_Identity"].bytes(5));
-                enforce(identity["gameAccountID"].integer == 1 && identity["gameAccountRegion"].integer == 1,
+                auto requested = info(params["Param_Identity"].bytes(5));
+                enforce(requested["gameAccountID"].integer == identity.game && requested["gameAccountRegion"].integer == 1,
                         "unknown game account");
                 clientSecret = parseSecret(params["Param_ClientInfo"].bytes(5));
                 event = "Issued local realm list ticket for " ~ build ~ " Win/x64/WoW";
@@ -140,12 +144,12 @@ struct Discovery
                 auto realms = format(`JSONRealmListUpdates:{"updates":[{"wowRealmAddress":%s,"deleting":false,` ~
                     `"update":{"wowRealmAddress":%s,"cfgTimezonesID":1,"populationState":1,"cfgCategoriesID":1,` ~
                     `"version":{"versionMajor":12,"versionMinor":1,"versionRevision":%s,"versionBuild":%s},` ~
-                    `"cfgRealmsID":1,"flags":0,"name":"%s","cfgConfigsID":1,"cfgLanguagesID":1,` ~
-                    `"cfgContentSetID":0,"useBleepChance":0}}]}`, realmAddress, realmAddress, revisionNumber, buildNumber, realmName);
+                    `"cfgRealmsID":1,"flags":0,"name":%s,"cfgConfigsID":1,"cfgLanguagesID":1,` ~
+                    `"cfgContentSetID":0,"useBleepChance":0}}]}`, realmAddress, realmAddress, revisionNumber, buildNumber, JSONValue(identity.realm).toString());
                 result(response, "Param_RealmList", compressed(realms));
                 result(response, "Param_CharacterCountList", compressed(format(
                     `JSONRealmCharacterCountList:{"counts":[{"wowRealmAddress":%s,"count":%s}]}`,
-                    realmAddress, emptyRoster ? 0 : 1)));
+                    realmAddress, emptyRoster ? 0 : identity.count)));
                 event = "Sent Sandbox realm list";
                 phase = Phase.listed;
                 break;
@@ -157,7 +161,9 @@ struct Discovery
                 deadlines(broker);
                 broker.connect(new UnixAddress(buildPath(directory, "join.sock")));
                 auto serverSecret = secureRandom!32;
-                sendAll(broker, clientSecret[] ~ serverSecret[]);
+                // Include the authenticated owner on the private handoff only.
+                sendAll(broker, nativeToLittleEndian(identity.id)[] ~ nativeToLittleEndian(identity.game)[] ~
+                    clientSecret[] ~ serverSecret[]);
                 result(response, "Param_RealmJoinTicket", readExact(broker, 32));
                 result(response, "Param_ServerAddresses", compressed(format(
                     `JSONRealmListServerIPAddresses:{"families":[{"family":1,"addresses":[{"ip":"127.0.0.1","port":%s}]}]}`,

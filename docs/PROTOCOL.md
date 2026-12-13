@@ -43,15 +43,15 @@ The optional `--client` demo loads the build's protobuf definitions and service 
 1. The supervisor creates an owner-only run directory with a fresh TLS key and certificate, login token, build key and Ed25519 signing pair. A profile can supply the build key and optionally the world signing seed. All three listeners bind to 127.0.0.1 and handle one peer at a time.
 2. The account server accepts TLS 1.2 and 1.3. Logon checks the title, Wn64 platform and build. A cached token must match the generated local credential. The first-login path requires a successful VerifyAuthToken before the account service becomes available.
 3. GameUtilities returns subregion 1-1-0. The realm-list ticket request carries the account identity, build, platform, architecture, product type and a 32-byte client secret. Discovery accepts the observed Win/x64/WoW variant only. Discovery state belongs to this TLS session. If the client echoes the list ticket, it must match. The compressed realm list and character count describe Sandbox, address 0x01010001.
-4. On join, the account server registers the client and server secrets with the world server through a private Unix socket. The client receives the loopback endpoint, server secret and an opaque 32-byte join ticket. The world server keeps one pending ticket in memory. A new join replaces it, and it expires after 30 seconds.
+4. On join, the account server registers the account ID, game account ID and client and server secrets with the world server through a private Unix socket. The client receives the loopback endpoint, server secret and an opaque 32-byte join ticket. The world server keeps one pending ticket in memory. A new join replaces it, and it expires after 30 seconds.
 5. The world socket exchanges V2 greetings and a fresh challenge. The world server validates the realm, join ticket and challenge proof, then consumes the ticket. The client checks the Ed25519ctx signature on the encryption request with the local public key and sends an empty acknowledgment. Both directions start AES-256-GCM at sequence 2 with 12-byte tags. The first two plaintext frames in each direction already advanced the counters.
-6. The server sends authentication success, UTC time zones, feature flags, cache version, hotfix availability, account data timestamps, tutorial flags and account connection status. Character enumeration returns either an empty roster or Test at level 1. The client checks the roster against the count from discovery.
+6. The server sends authentication success, UTC time zones, feature flags, cache version, hotfix availability, account data timestamps, tutorial flags and account connection status. The fixture returns an empty roster or Test at level 1. In [MariaDB mode](DATABASE.md), the server enumerates the active roster for the authenticated game account. The client checks the roster against the count from discovery.
 
 The tests cover expiration, replay, supersession, malformed input, wrong credentials and build, incorrect proofs, skipping the acknowledgment, tampering and resetting packet counters. They also verify a fresh login after disconnect. Session continuation remains untested.
 
 ## World login comparison between 70961 and 71423
 
-Run `python3 tools/compare_auth.py --fetch` to download three public WowPacketParser files at the pinned revision into `.dub`. Subsequent runs can omit `--fetch`. The check resolves the [build mapping](https://github.com/TrinityCore/WowPacketParser/blob/15fa1e0df97af299774dc9e8b481a808b0c1f75a/WowPacketParser/Enums/Version/Opcodes.cs) and compares the 42 D constants to their named messages. It does not read client data or authentication material.
+Run `python3 tools/compare_auth.py --fetch` to download three public WowPacketParser files at the pinned revision into `.dub`. Subsequent runs can omit `--fetch`. The check resolves the [build mapping](https://github.com/TrinityCore/WowPacketParser/blob/15fa1e0df97af299774dc9e8b481a808b0c1f75a/WowPacketParser/Enums/Version/Opcodes.cs) and compares all 103 D constants to their named messages. It does not read client data or authentication material.
 
 | Message | 12.1.5.70961 | 12.1.7.71423 | Evidence in this sandbox |
 | --- | --- | --- | --- |
@@ -95,11 +95,95 @@ The installed Windows client reached [Northshire Valley](../bin/world-entry-7096
 
 1. Enumerate Test with the initial warrior specialization and the human warrior unlock. Accept the loading notification before player login. Require a matching GUID and populated account.
 2. Keep the realm connection alive. Issue one loopback instance endpoint and close its listener after one accept. Verify the route and session proof against a new challenge. Restart packet counters for the new socket and require its signed encryption exchange.
-3. Resume the instance, verify map 0, send character account times and features over the realm socket, then send the clock, bind point, talents, empty spell and currency lists, world settings, active mover, self update and initial world states on the instance.
+3. Resume the instance, verify map 0, send character account times and features over the realm socket, then send the clock, bind point, talents, the Attack spell and an empty currency list, world settings, active mover, owned item creates, self update, initial world states, campfire and nine creatures at the original spawn.
 4. The owner also sees their own party fields even when solo. The generated player layout includes 175 empty quest records, empty collections and a nine-bit name header.
 5. The client acknowledged the clock, identified Test as its active mover, finished movement initialization and hid the loading screen. The first run also produced forward, heartbeat and stop packets during a short walk.
 
 Run `tools/harness/check.sh` for the independent two-socket tests. They cover invalid routes and proofs, empty or wrong characters, packet order, self update layout and pings on both channels. The interactive test additionally checks rendering.
+
+## World loop and visibility
+
+Once both connections are authenticated, the [instance loop](../source/retail/world/session/instance.d) polls the two sockets until the next 50 ms deadline. [Each channel](../source/retail/protocol/framing.d) buffers incomplete headers and payloads independently, authenticates complete frames and queues up to 256 KiB for non-blocking writes. The loop handles at most one frame per ready channel per iteration. A 90-second input timeout is separate from the tick deadline.
+
+The [scene](../source/retail/world/core/scene.d) advances in fixed steps, with a maximum catch-up of five steps per iteration. Patrols begin after the map 0 loading screen is hidden. The [registry](../source/retail/world/core/registry.d) maps packed GUIDs to generation-checked references. The player, campfire and creatures occupy grid cells. Cell membership follows accepted movement. A view checks nearby cells and applies 3D distance limits of 24 yards for entry and 28 for exit.
+
+Visibility changes enqueue CREATE or out-of-range events. Removing a target from the view clears it on the player first. The campfire retains its state and creatures continue moving out of sight. Re-entry during a walk sends the current position and the remaining segment. The simulation belongs to the session and ends at disconnect.
+
+Rowan walks three straight segments at approximately 2.5 yards per second. Each visible leg uses one SMSG_ON_MONSTER_MOVE. Opening the menu during a leg sends a stop at the current interpolated position. Closing the menu gives a one-second pause before the unfinished leg resumes. Interaction distance follows the keeper's current position.
+
+The [integration test](../tools/harness/test_instance.py) leaves an encrypted request partially transmitted through the first patrol deadline and checks the start, stop and resumed spline. Unit tests cover slot reuse, cell boundaries, visibility transitions, mid-leg re-entry and bounded socket queues. In the Burralis test the keeper stopped at (-8946.602, -133.247), resumed there after the menu closed, left view with the stoked fire and returned at a different waypoint. The fire retained its enlarged scale.
+
+## Movement and world objects
+
+The [movement reader](../source/retail/protocol/movement.d) verifies the player GUID, finite coordinates, supported on-foot extensions and exact packet length. The instance accepts starts, stops, strafing, turning, mode changes, heartbeats, jumps and landings. Malformed or unsupported movement payloads close the session. Client ticks order reports across 32-bit wraparound.
+
+The [server tracker](../source/retail/world/session/movement.d) owns the accepted position and facing. It checks the reported displacement against elapsed monotonic server time and the previous movement state. Forward running and strafing allow 7 yards per second, backward running 4.5 and walking 2.5. Credit covers up to two seconds between reports. A rolling 1.5-yard tolerance absorbs timing jitter. Stopping in the air preserves takeoff speed until landing. Vertical travel uses a slope and fall allowance and a 2.2-yard rise limit while airborne.
+
+A stale report leaves the position alone. An excessive displacement sends a same-map correction to the last accepted ground position. The server ignores further movement until a matching correction acknowledgment arrives. The [two-socket tests](../tools/harness/test_instance.py) verify the correction ID, coordinates, ignored reports and rejection of an old acknowledgment. The tracker bounds reported motion. It does not simulate terrain, collision, or exact jump physics.
+
+[createCampfire](../source/retail/protocol/objects.d) sends a separate 178-byte UPDATE_OBJECT body after world initialization. Its game object GUID, stationary position and public game object fields are independent of Test. The position on map 0 is (-8944.95, -130.493, 82.546). The Z value came from standing at the landmark on the installed client.
+
+In the 70961 Burralis regression run, Test ran past the blue campfire, backed up, strafed, turned, walked and jumped twice. The server accepted all 33 movement reports without issuing a correction, including both midair key releases. The opt-in demo still produced exactly two field updates.
+
+## Creature templates and behavior
+
+The [catalog](../source/retail/creatures.d) separates client query data keyed by entry from individual spawns. The GUID includes the realm and entry in the high word and the spawn ID in the low word. Both guards use the same name, stats and appearance. Selection, visibility and movement use full GUIDs.
+
+| Entry | Spawn ID | Name | Behavior |
+| --- | --- | --- | --- |
+| 900001 | 3 | Rowan Ashford | Patrol with a dialogue pause |
+| 900002 | 4 and 5 | Valley Watch | Step toward a visitor, then return to the post |
+| 900003 | 6 | Ellis Reed | Wander within 1.8 yards of home |
+| 900005 | 7–11 | Briar Hollow Raider | Independent pursuit and melee, faction 14 |
+
+Each [brain](../source/retail/world/core/brain.d) runs on the same 20 Hz clock and owns its movement timer and destination. The sentries measure distance from their respective posts. Between two and six yards they take a single approach toward the player's accepted position, leaving about two yards of space. After the visitor moves eight yards away the sentry walks home. The scout waits seven seconds, then chooses destinations around home with a generator seeded by spawn ID and pauses for two to four seconds between walks. Movement follows straight segments with authored heights.
+
+The earlier four-creature Burralis 70961 test selected both guards independently, triggered both approaches and returns, and selected Ellis. Ellis started two walks while Rowan's menu was open. Backing away cleared a guard target and hid all five objects. Re-entry sent a 900 ms partial leg for Rowan and retained the enlarged fire.
+
+## Melee combat
+
+Attack (6603) takes a packed victim GUID. The [scene](../source/retail/world/core/scene.d) checks the map is loaded, the player is alive and the target is a visible, living hostile outside its return phase. Switching targets cancels the previous attack and preserves the player's single 40-tick swing timer. A distant target can be selected before entering melee range.
+
+Each [hostile actor](../source/retail/world/core/combat.d) has an independent threat list, swing clock, health, movement destination, drop and respawn deadline. Only the local player generates threat in this private scene. Initial proximity gives one point, damage adds its actual amount and a higher score takes priority. Combat stays active until the last opponent leaves or dies.
+
+| Phase | Behavior |
+| --- | --- |
+| Idle | Detect the player at the spawn's configured radius, adjusted by one yard per level difference with a five-yard minimum and a cap inside the leash. |
+| Pursuit | Approach at 4.5 yards per second. Replan at most four times a second and aim to stop three yards away. |
+| Melee | Attacks use accepted 3D positions and a five-yard reach. Each raider has 40 HP and deals 16 damage before armor. An unarmed player deals 10. |
+| Evade | Leaving the visibility set, player death or exceeding the home leash clears threat. The raider heals and returns at seven yards per second. |
+| Corpse | Award XP and roll loot once at the lethal hit. Keep the corpse at its death location for 15 seconds by default. |
+| Hidden | Remove the creature for the last five seconds of its timer. Restore it at its original spawn. |
+
+The player regenerates 10 HP per second after four seconds out of combat and revives in place five seconds after death. A respawning enemy waits until the player leaves its detection radius or explicitly starts another attack. The [packet writer](../source/retail/protocol/combat.d) sends individual start, stop, damage and vital updates. Pursuit and return use the same spline packets as friendly patrols. There is no collision, obstacle routing or line-of-sight ray test.
+
+The [Burralis trace](../bin/hostiles-70961.log) records the central raider chasing Test and evading, two simultaneous attackers, automatic player revival and one kill for each of the five spawn IDs. Spawns 7 and 9 each yielded two Linen Cloth. Spawn 9 continued attacking after spawn 7 died. The [database test](../tools/harness/database_check.py) restores two corpses, checks their positions and rejects requests for a previous loot window.
+
+## Loot and XP
+
+The [reward logic](../source/retail/rewards.d) rolls once at the transition from positive enemy health to zero. The server sends XP gain and, on promotion, level-up messages alongside changed active player and unit fields. The sandbox starts at 400 XP for level 2 and adds 100 to the cost for each subsequent level. Excess XP carries forward until level 90. Level increases give no additional stats, spells or talents yet.
+
+The [item and loot messages](../source/retail/protocol/rewards.d) expose one normal item on a lootable corpse. Opening and collecting both require the correct visible corpse within five yards of a living player. The server issues a new loot GUID for each opening and accepts only slot zero from that window. Closing, walking away, expiry or a successful claim invalidates the GUID. A full backpack leaves the drop on the corpse.
+
+The backpack uses absolute slots 35–50. The server fills existing stacks first and stages all new stacks before accepting the transfer. Each new item gets an owner-only CREATE before the player references its GUID. Stack counts and slot moves use VALUES updates. Manual stack splitting, extra bags, vendors and currency drops remain outside the test.
+
+## Equipment and consumables
+
+Rowan's third interaction refills a [kit](../source/retail/rewards.d) with two pieces of gear, two potions and two portions of jerky. Changes use the same item CREATE, VALUES and receipt messages as corpse loot. The server validates both ends of a swap. It supports auto-equip by backpack position, equip by item GUID, backpack auto-store and explicit swaps. Equipment changes are blocked in combat.
+
+The player projection sends owner inventory GUIDs and public appearance records for slots 4 and 15. Each changed visual item has an 11-bit nested mask and two appearance flags. Character selection uses the base display ID. The player model uses the modified appearance ID. The server recomputes bonuses from the equipped items on each change and on login. A hit deals 10 plus bonus Strength and item damage. Armor reduces incoming damage one point per point, down to a minimum of one.
+
+[Item use](../source/retail/protocol/gear.d) supports simple self-use casts. The server checks slot, item GUID, spell, target, combat state, health, cooldown and recent cast IDs. It sends a spell preparation and completion for successful uses. The last use removes the inventory reference and destroys the stack. Jerky is an instant out-of-combat heal with a one-second delay between uses. The potion cooldown lasts five minutes and returns in spell history on login. Other spells, water and equipment slots are unsupported.
+
+In the [Burralis test](../bin/gear-70961.log), the raider dealt 12 per swing and took two hits of 20. A potion raised health from 64 to 94. Two servings of jerky raised it from 46 to 86. The [restored character](../bin/gear-restored-70961.png) retained both equipped items, Strength 12, Armor 4 and the remaining potion cooldown.
+
+## Camp keeper and interaction
+
+[Rowan Ashford](../source/retail/protocol/keeper.d) uses a local creature entry (900001), an independent map-0 creature GUID and a 759-byte CREATE body. The public unit writer skips fields marked `@RestrictedUnitField` in the same schema used for the active player. An instance creature query supplies Rowan's name, title and appearance. Unknown entries receive a negative response.
+
+[Instance state](../source/retail/world/session/instance.d) tracks the target in the player's unit fields and sends a sparse VALUES update for target changes. It accepts Test, any visible creature or an empty selection. Only Rowan has the gossip flag and a valid menu. A menu request uses the NPC GUID directly. The server checks the three-dimensional distance from the last accepted player position at both open and selection. Leaving the five-yard radius or closing the interaction invalidates the menu. Each opening gets a new ID and a choice consumes that ID.
+
+The first choice changes the existing campfire's scale between 1.83 and 2.85 using a public ObjectData VALUES block. Goodbye leaves it unchanged. The [two-socket tests](../tools/harness/test_instance.py) check the GUIDs, query results, target changes, scale bytes, stale selections, replay, explicit close and distance checks. In the 70961 Burralis run the client showed Rowan's name and portrait, both menu labels and both fire sizes. The client also displayed its own distance warning before sending an out-of-range request.
 
 ## Generated create fields
 
@@ -116,7 +200,7 @@ The [layout inspector](../tools/update_fields.d) reports actual serialized lengt
 
 - Mark nested structs with `@WireRecord`. Use fixed arrays of records for interleaved fields. Initialize floats explicitly to avoid D's default NaN.
 - Scalars use little-endian order. Packed GUIDs have a two-byte presence mask. Each `Bits` group is MSB-first and ends at a byte boundary. `SizedName` counts UTF-8 bytes and includes the absent flags before alignment.
-- `EmptyList`, `ZeroBits` and `EmptyCString24` represent absent data only. Use `Collection!T` for supported dynamic lists. Other visibility combinations are outside this schema.
+- `EmptyList`, `ZeroBits` and `EmptyCString24` represent absent data only. Use `Collection!T` for supported dynamic lists. Supported views are the active player, public unit and stationary game object.
 
 The previous writer reserved four excess bytes for the empty outfit name. The player name and outfit name now have independent lengths. Compared with the old packet at fixed movement time, the only differences were the two updated length prefixes and removal of four zero bytes. The values section is now 19,913 bytes including the fragment header. The complete update body is 20,111 bytes for Test.
 
@@ -136,4 +220,4 @@ The [two-socket test](../tools/harness/test_instance.py) checks the initial coun
 
 ## What remains
 
-Only the local test character exists. In-world traffic for unimplemented services is discarded after frame authentication. Movement is not simulated or persisted. Re-entering starts a fresh session at the spawn position. Empty accounts remain a headless roster test.
+The scene contains one active character, four friendly creatures, five hostile raiders and a campfire. In-world traffic for unimplemented services is discarded after frame authentication. There is no terrain pathfinding. Only the keeper menu changes the fire. The in-memory fixture starts fresh at each login. MariaDB mode restores the selected character at the saved ground position.

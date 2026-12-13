@@ -1,6 +1,7 @@
 /// Bindless connection v1, authentication v2 and game utilities v2, over TLS.
 module retail.auth.session;
 
+import retail.database.account : Account, readAccount, recordLogin;
 import retail.auth.account : accountService, accountResponse;
 import retail.auth.protobuf : Fields, Proto;
 import retail.auth.realms : Discovery, commandName;
@@ -57,13 +58,13 @@ private Proto connectResponse(out string ciid)
     return response;
 }
 
-private Proto logonComplete()
+private Proto logonComplete(Account identity)
 {
     Proto account, record, notification;
-    account.number(1, 1);
+    account.number(1, identity.game);
     account.number(2, titleId);
     account.number(3, 1);
-    record.number(1, 1);
+    record.number(1, identity.id);
     record.bytes(2, account.data);
     record.bytes(5, secureRandom!64[]);
     notification.number(1, 0);
@@ -144,13 +145,15 @@ void login(ref Stream stream, const ref Key token, Discovery discovery, bool tra
                     enforce(equalBytes(cast(const(ubyte)[])expected, request.bytes(1)), "invalid challenge proof");
                     expected = null;
                 }
+                discovery.identity = readAccount(discovery.db);
+                recordLogin(discovery.db, discovery.identity);
                 send(stream, ciid, serial, Proto.init);
-                send(stream, ciid, 0, logonComplete(), 0, service == authentication ? listener : 0xECB8B826u);
+                send(stream, ciid, 0, logonComplete(discovery.identity), 0, service == authentication ? listener : 0xECB8B826u);
                 if (trace) stderr.writeln("Local account authenticated");
                 phase = Phase.account;
             }
             else if (service == accountService)
-                send(stream, ciid, serial, accountResponse(method, request));
+                send(stream, ciid, serial, accountResponse(method, request, discovery.identity));
             else
             {
                 enforce(service == utilities || service == 0x0FD547D8, "expected game utilities");
